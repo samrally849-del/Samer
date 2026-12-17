@@ -4,6 +4,7 @@ import com.example.data.audio.buildBeastDetailedWhyExplanation
 import com.example.data.audio.normalizeArabicVoiceText
 import com.example.data.audio.parseVoicePairSymbol
 import com.example.data.audio.parseVoiceTimeframe
+import com.example.model.GatekeeperStatus
 import com.example.model.InternalChatMessage
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
@@ -12,13 +13,18 @@ import com.example.model.formatPrice
 
 sealed interface InternalChatIntent {
     data class AnalyzeSignal(val symbol: String, val timeframe: Timeframe) : InternalChatIntent
+    data class WhyPriceLevel(val price: Double, val rawQuery: String) : InternalChatIntent
+    data class RecallSubconsciousMemory(val query: String) : InternalChatIntent
+    data class SocialCompanion(val topic: CompanionTopic, val rawQuery: String) : InternalChatIntent
+    data object ExplainWhy : InternalChatIntent
+    data object ShowLessons : InternalChatIntent
     data object ShowHelp : InternalChatIntent
     data class Unrecognized(val suggestionArabic: String) : InternalChatIntent
 }
 
 /**
- * Purely deterministic internal chat parser (NO OpenAI / external LLMs).
- * Converts natural Arabic or English chat text into 7-filter market analysis commands.
+ * Unified chat parser supporting both professional trading analysis/filters and Social Companion Mode
+ * (casual conversation, Arabic jokes/stories, and emotional support).
  */
 fun parseInternalChatQuery(
     rawText: String,
@@ -28,8 +34,32 @@ fun parseInternalChatQuery(
     val norm = normalizeArabicVoiceText(rawText)
     if (norm.isBlank()) {
         return InternalChatIntent.Unrecognized(
-            "يرجى كتابة أو نطق طلب التحليل، مثل: «حلل الذهب 15 دقيقة» أو «حلل اليورو 5 دقائق»."
+            "يرجى كتابة أو نطق طلب التحليل، مثل: «حلل الذهب 15 دقيقة» أو «احكي لي نكتة»."
         )
+    }
+
+    if (BeastSovereignEngine.isSubconsciousRecallQuery(rawText)) {
+        return InternalChatIntent.RecallSubconsciousMemory(rawText)
+    }
+
+    if (norm.contains("دروس") || norm.contains("اخطائي") || norm.contains("خسائري") ||
+        norm.contains("lesson") || norm.contains("mistake") || norm.contains("why do i lose")
+    ) {
+        return InternalChatIntent.ShowLessons
+    }
+
+    AutonomousAgentEngine.parsePriceWhyQuery(rawText)?.let { queriedPrice ->
+        return InternalChatIntent.WhyPriceLevel(price = queriedPrice, rawQuery = rawText)
+    }
+
+    // Explicit Help requests must stay exact (e.g. "مرحبا مساعدة")
+    if (norm.contains("مساعد") || norm.contains("اوامر") || norm.contains("help")) {
+        return InternalChatIntent.ShowHelp
+    }
+
+    // Check explicit emotional support, humor, market stories & casual greetings BEFORE generic trading words
+    BeastCompanionEngine.detectCompanionIntent(rawText)?.let { companion ->
+        return InternalChatIntent.SocialCompanion(topic = companion.topic, rawQuery = rawText)
     }
 
     val detectedPair = parseVoicePairSymbol(norm)
@@ -40,6 +70,12 @@ fun parseInternalChatQuery(
             symbol = detectedPair ?: fallbackSymbol,
             timeframe = detectedTf ?: fallbackTimeframe
         )
+    }
+
+    val asksWhyGeneral = norm.contains("لماذا") || norm.contains("ليش") || norm.contains("السبب") ||
+        norm.contains("why") || norm.contains("explain") || norm.contains("reason")
+    if (asksWhyGeneral) {
+        return InternalChatIntent.ExplainWhy
     }
 
     val asksGeneralAnalysis = norm.contains("حلل") ||
@@ -56,20 +92,15 @@ fun parseInternalChatQuery(
         )
     }
 
-    val asksHelp = norm.contains("مرحب") ||
-        norm.contains("اهلا") ||
-        norm.contains("سلام") ||
-        norm.contains("مساعد") ||
-        norm.contains("اوامر") ||
-        norm.contains("كيف") ||
-        norm.contains("من انت") ||
-        norm.contains("help")
-    if (asksHelp) {
+    val bareGreetingOnly = norm == "مرحبا" || norm == "اهلا" || norm == "سلام" || norm == "من انت"
+    if (bareGreetingOnly) {
         return InternalChatIntent.ShowHelp
     }
 
-    return InternalChatIntent.Unrecognized(
-        "أعمل بالمحرك الداخلي والفلاتر السبعة فقط (بدون ذكاء خارجي). جرب كتابة: «حلل الذهب 15 دقيقة» أو «حلل اليورو 5 دقائق»."
+    // Any remaining open-ended non-trading message seamlessly enters Social Companion AI mode
+    return InternalChatIntent.SocialCompanion(
+        topic = CompanionTopic.GENERAL_SOCIAL,
+        rawQuery = rawText
     )
 }
 
@@ -77,13 +108,13 @@ fun buildInternalChatHelpReply(timestampDisplay: String, id: Long = System.curre
     return InternalChatMessage(
         id = id,
         isUser = false,
-        text = "أهلاً بك في شات التحليل الداخلي (BEAST Engine) 🛡️\n" +
-            "أعتمد حصرياً على محرك المؤشرات الداخلي والفلاتر السبعة الذهبية (RSI، MACD، ADX، EMA 200، رصد الحيتان) بدون أي واجهات خارجية مثل ChatGPT.\n\n" +
-            "جرّب كتابة أو نطق:\n" +
-            "• حلل الذهب 15 دقيقة\n" +
-            "• حلل اليورو 5 دقائق\n" +
-            "• حلل الباوند ساعة\n" +
-            "• حلل البيتكوين 4 ساعات",
+        text = "أهلاً يا ملك! أنا بيست — صديقك ومستشار التداول الذكي 🛡️\n" +
+            "يمكنك الدردشة معي كصديق (نكت، قصص، أو دعم وقت التوتر)، أو سؤالي في أي لحظة للعودة فوراً لوضع التداول الاحترافي والفلاتر الخمسة.\n\n" +
+            "جرّب الآن:\n" +
+            "• حلل الذهب 15 دقيقة (تداول احترافي)\n" +
+            "• كيف حالك؟ / ما لونك المفضل؟\n" +
+            "• أنا زهقان، احكي لي نكتة\n" +
+            "• أنا متوتر / خسرت صفقة",
         timestampDisplay = timestampDisplay
     )
 }
@@ -93,6 +124,37 @@ fun formatChatSignalReply(
     timestampDisplay: String,
     id: Long = System.currentTimeMillis()
 ): InternalChatMessage {
+    val totalFilters = signal.safetyFilters.size.coerceAtLeast(5)
+    if (signal.isBlockedByGatekeepers) {
+        val failedNames = signal.safetyFilters.filter { !it.passed }.joinToString("، ") { it.nameArabic }
+        val replyBody = buildString {
+            appendLine("📊 فحص ${signal.instrument.arabicName} (${signal.instrument.symbol}) • فريم ${signal.timeframe.arabicLabel}")
+            appendLine("⏸️ الفلاتر غير مكتملة")
+            append("🛡️ الفلاتر: ${signal.safetyPassedCount}/$totalFilters")
+            if (failedNames.isNotBlank()) {
+                append("\n❌ لم يجتز: $failedNames")
+            }
+        }
+        return InternalChatMessage(
+            id = id,
+            isUser = false,
+            text = replyBody,
+            timestampDisplay = timestampDisplay,
+            symbol = signal.instrument.symbol,
+            timeframeLabel = signal.timeframe.shortLabel,
+            signalDirection = null,
+            confidencePercent = null,
+            entryPrice = null,
+            stopLoss = null,
+            takeProfit = null,
+            safetyPassedCount = signal.safetyPassedCount,
+            reasonText = null,
+            isBlocked = true,
+            isWeekendClosed = false,
+            isMediumRisk = false
+        )
+    }
+
     val d = signal.instrument.decimals
     val actionLabel = when (signal.direction) {
         SignalDirection.BULLISH -> "شراء (BUY) 🟢"
@@ -103,15 +165,22 @@ fun formatChatSignalReply(
     val slStr = formatPrice(signal.stopLoss, d)
     val tpStr = formatPrice(signal.takeProfit, d)
     val whyReason = buildBeastDetailedWhyExplanation(signal)
+    val isWarning = signal.gatekeeperStatus == GatekeeperStatus.WARNING
+    val isMedRisk = signal.gatekeeperStatus == GatekeeperStatus.MEDIUM_RISK
 
     val replyBody = buildString {
         appendLine("📊 تحليل ${signal.instrument.arabicName} (${signal.instrument.symbol}) • فريم ${signal.timeframe.arabicLabel}")
+        if (isWarning) {
+            appendLine("⚠️ تنبيه (${signal.safetyPassedCount}/$totalFilters) — راقب الشرط الناقص")
+        } else if (isMedRisk) {
+            appendLine("⚠️ مخاطرة متوسطة (Medium Risk) — ${signal.safetyPassedCount}/$totalFilters")
+        }
         appendLine("• الإشارة: $actionLabel")
         appendLine("• نسبة الثقة: ${signal.confidencePercent}%")
         appendLine("• سعر الدخول: $entryStr")
         appendLine("• وقف الخسارة (SL): $slStr")
         appendLine("• الهدف (TP): $tpStr")
-        appendLine("• الفلاتر السبعة: ${signal.safetyPassedCount}/7")
+        appendLine("• الفلاتر الأساسية: ${signal.safetyPassedCount}/$totalFilters")
         appendLine()
         append("💡 السبب:\n$whyReason")
     }
@@ -129,7 +198,10 @@ fun formatChatSignalReply(
         stopLoss = slStr,
         takeProfit = tpStr,
         safetyPassedCount = signal.safetyPassedCount,
-        reasonText = whyReason
+        reasonText = whyReason,
+        isBlocked = false,
+        isWeekendClosed = false,
+        isMediumRisk = isMedRisk || isWarning
     )
 }
 

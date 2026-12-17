@@ -556,22 +556,41 @@ private fun TheRoyalThroneCenterpiece(
                         )
                         if (activeSignal != null) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            val dirColor = when (activeSignal.direction) {
-                                SignalDirection.BULLISH -> BullishGreen
-                                SignalDirection.BEARISH -> BearishRed
-                                SignalDirection.NEUTRAL -> NeutralAmber
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = ObsidianBg.copy(alpha = 0.88f),
-                                border = BorderStroke(1.dp, dirColor)
-                            ) {
-                                Text(
-                                    text = "${activeSignal.instrument.symbol}  •  ${formatPrice(activeSignal.currentPrice, activeSignal.instrument.decimals)}  •  ${activeSignal.direction.arabicTitle} (${activeSignal.confidencePercent}%)",
-                                    style = NumericTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
-                                    color = dirColor,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                )
+                            if (activeSignal.isBlockedByGatekeepers) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = ObsidianBg.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, if (activeSignal.isWeekendClosed) BearishRed else NeutralAmber)
+                                ) {
+                                    Text(
+                                        text = if (activeSignal.isWeekendClosed) {
+                                            "🏖️ السوق مغلق (عطلة نهاية الأسبوع)"
+                                        } else {
+                                            "⏸️ السوق مغلق أو الفلاتر غير مكتملة"
+                                        },
+                                        style = NumericTextStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                                        color = if (activeSignal.isWeekendClosed) BearishRed else NeutralAmber,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                            } else {
+                                val dirColor = when (activeSignal.direction) {
+                                    SignalDirection.BULLISH -> BullishGreen
+                                    SignalDirection.BEARISH -> BearishRed
+                                    SignalDirection.NEUTRAL -> NeutralAmber
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = ObsidianBg.copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, dirColor)
+                                ) {
+                                    Text(
+                                        text = "${activeSignal.instrument.symbol}  •  ${formatPrice(activeSignal.currentPrice, activeSignal.instrument.decimals)}  •  ${activeSignal.direction.arabicTitle} (${activeSignal.confidencePercent}%)",
+                                        style = NumericTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                        color = dirColor,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1012,32 +1031,47 @@ private fun RoyalSevenFiltersStrip(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Shield,
-                        contentDescription = "فلاتر الأمان السبعة",
+                        contentDescription = "فلاتر الأمان الخمسة",
                         tint = EmeraldTeal,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "درع الفلاتر السبعة الذهبية",
+                        text = "درع الفلاتر الخمسة المرنة",
                         style = MaterialTheme.typography.titleSmall,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 if (signal != null) {
-                    val badgeCol = if (signal.safetyPassedCount >= 5) BullishGreen else NeutralAmber
+                    val totalFilters = signal.safetyFilters.size.coerceAtLeast(5)
+                    val badgeCol = when {
+                        signal.isBlockedByGatekeepers -> BearishRed
+                        signal.safetyPassedCount >= totalFilters -> BullishGreen
+                        else -> NeutralAmber
+                    }
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = badgeCol.copy(alpha = 0.16f),
                         border = BorderStroke(1.dp, badgeCol)
                     ) {
                         Text(
-                            text = "${signal.safetyPassedCount}/7 ناجح",
+                            text = "${signal.safetyPassedCount}/$totalFilters ناجح",
                             style = NumericTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                             color = badgeCol,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
+            }
+
+            if (signal != null && signal.isBlockedByGatekeepers) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "⏸️ الفلاتر غير مكتملة (${signal.safetyPassedCount}/${signal.safetyFilters.size.coerceAtLeast(5)})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeutralAmber,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -1060,18 +1094,16 @@ private fun RoyalSevenFiltersStrip(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
                             )
-                            Icon(
-                                imageVector = if (f.passed) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                                contentDescription = f.detailArabic,
-                                tint = if (f.passed) BullishGreen else BearishRed,
-                                modifier = Modifier.size(16.dp)
+                            Text(
+                                text = if (f.passed) "✅" else "❌",
+                                fontSize = 13.sp
                             )
                         }
                     }
                 }
             } else {
                 Text(
-                    text = "جاري فحص الفلاتر السبعة الذهبية على السوق المباشر...",
+                    text = "جاري فحص الفلاتر الخمسة الأساسية على السوق المباشر...",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )

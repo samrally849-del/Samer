@@ -62,6 +62,8 @@ fun TradeSimulatorCard(
     onSimulateTrade: () -> Unit,
     onRefreshTick: () -> Unit,
     onCloseTrade: () -> Unit,
+    onCloseHalfProfit: () -> Unit = {},
+    onDismissHalfPrompt: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -260,6 +262,94 @@ fun TradeSimulatorCard(
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(50))
                                 .background(if (progressFromSl >= 0.45f) BullishGreen else BearishRed)
+                        )
+                    }
+                }
+
+                // 7. Profit Lock (قفل الأرباح): 50% Half-Close Prompt / BE Status / 80% Auto-Close
+                if (simulatedTrade.status == SimulatedTradeStatus.OPEN &&
+                    simulatedTrade.progressToTargetPercent >= 50 &&
+                    !simulatedTrade.promptedHalfClose &&
+                    !simulatedTrade.halfClosed
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GoldAccent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.2.dp, GoldAccent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profit_lock_50_prompt")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "🔒 قفل الأرباح (${simulatedTrade.progressToTargetPercent}%): ${com.example.domain.PROFIT_LOCK_ASK_HALF_ARABIC}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = GoldAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onCloseHalfProfit,
+                                    colors = ButtonDefaults.buttonColors(containerColor = BullishGreen),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profit_lock_close_half_button")
+                                ) {
+                                    Text("إغلاق النصف (تأمين BE)", color = ObsidianBg, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = onDismissHalfPrompt,
+                                    border = BorderStroke(1.dp, GoldAccent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profit_lock_keep_button")
+                                ) {
+                                    Text("إبقاء الصفقة", color = GoldAccent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                } else if (simulatedTrade.halfClosed && simulatedTrade.status == SimulatedTradeStatus.OPEN) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BullishContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, BullishGreen)
+                    ) {
+                        Text(
+                            text = "🛡️ تم إغلاق نصف الصفقة وتأمين نقطة الدخول (BE) — بانتظار إغلاق 80% التلقائي",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BullishGreen,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                if (simulatedTrade.closedAt80Auto) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = BullishContainer,
+                        border = BorderStroke(1.2.dp, BullishGreen),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profit_lock_80_badge")
+                    ) {
+                        Text(
+                            text = "👑 قفل الأرباح التلقائي (80%+): ${com.example.domain.PROFIT_LOCK_80_AUTO_ARABIC}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BullishGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
                 }

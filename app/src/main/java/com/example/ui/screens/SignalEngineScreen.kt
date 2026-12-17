@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,10 +74,14 @@ import com.example.model.NewsShieldStatus
 import com.example.model.Timeframe
 import com.example.model.TradingInstrument
 import com.example.model.formatPrice
+import com.example.ui.components.CentralEngineTelemetryCard
 import com.example.ui.components.CompactDualGaugesRow
+import com.example.ui.components.ConfidenceBoostersBreakdownCard
 import com.example.ui.components.DeepMarketPowerSection
 import com.example.ui.components.ExecutionDeskCard
 import com.example.ui.components.ExecutionTipsAndProximitySection
+import com.example.ui.components.HiveMindCommandCard
+import com.example.ui.components.InsideCandleAnalysisCard
 import com.example.ui.components.ManualSyncModalDialog
 import com.example.ui.components.NewsShieldBanner
 import com.example.ui.components.SessionsClockDialog
@@ -93,6 +101,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.IndicatorDisplayMode
 import com.example.ui.viewmodel.SciFiViewModel
 import com.example.ui.viewmodel.SignalEngineViewModel
 import com.example.ui.viewmodel.SignalInputMode
@@ -106,9 +115,18 @@ fun SignalEngineScreen(
     onNavigateToCurrencyStrength: () -> Unit = {},
     onNavigateToNewsImpact: () -> Unit = {},
     onNavigateToSafetyFilters: () -> Unit = {},
+    onNavigateToOracle: () -> Unit = {},
+    scrollRequest: Pair<Int, Int> = 0 to 0,
     modifier: Modifier = Modifier,
     sciFiViewModel: SciFiViewModel? = null
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(scrollRequest.first) {
+        if (scrollRequest.first > 0) {
+            listState.animateScrollBy(if (scrollRequest.second >= 0) 480f else -480f)
+        }
+    }
+
     val inputMode by viewModel.inputMode.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
@@ -136,6 +154,12 @@ fun SignalEngineScreen(
         ?: remember { mutableStateOf(null) }
     val sciFiPersisted by sciFiViewModel?.persistedState?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(SciFiPersistedState()) }
+    val nightVisionState by viewModel.nightVisionState.collectAsStateWithLifecycle()
+    val indicatorDisplayMode by viewModel.indicatorDisplayMode.collectAsStateWithLifecycle()
+    val centralSnapshot by viewModel.centralEngineSnapshot?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(null) }
+    val intuitionWarning by sciFiViewModel?.intuitionWarning?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(com.example.domain.IntuitionWarningState()) }
 
     var pairsExpanded by remember { mutableStateOf(false) }
     var binanceGuideExpanded by remember { mutableStateOf(false) }
@@ -147,6 +171,7 @@ fun SignalEngineScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
@@ -159,6 +184,14 @@ fun SignalEngineScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        ProToolQuickChip(
+                            icon = Icons.Rounded.Visibility,
+                            label = "البصيرة (3 سيناريوهات)",
+                            onClick = onNavigateToOracle,
+                            modifier = Modifier.testTag("open_oracle_quick_button")
+                        )
+                    }
                     item {
                         ProToolQuickChip(
                             icon = Icons.Rounded.CandlestickChart,
@@ -200,6 +233,85 @@ fun SignalEngineScreen(
                     state = newsShieldState,
                     onOpenNewsModal = onNavigateToNewsImpact
                 )
+            }
+
+            if (nightVisionState.signalsSuppressed) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = CardDark,
+                        border = BorderStroke(1.3.dp, GoldAccent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("signal_night_vision_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🌙 الرؤية الليلية • ${nightVisionState.sessionLabelArabic}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = GoldAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = com.example.domain.NIGHT_VISION_WATCHMAN_ARABIC,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.setNightVisionOverride(false)
+                                    sciFiViewModel?.setNightVisionOverride(false)
+                                },
+                                border = BorderStroke(1.dp, GoldAccent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("bypass_night_vision_button")
+                            ) {
+                                Text("تجاوز الحارس", color = GoldAccent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (intuitionWarning.hasWarning) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = BearishContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.2.dp, BearishRed),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("signal_intuition_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "🔮 حدس بيست (${intuitionWarning.anomalyScore}%): ${intuitionWarning.messageArabic}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BearishRed,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = intuitionWarning.reasonArabic,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
             }
 
             // Mode Switcher: Live Market vs Manual Price Entry
@@ -706,6 +818,66 @@ fun SignalEngineScreen(
                         )
                     }
 
+                    // Live Filter Board (لوحة الفلاتر الحية • 8 حراس) directly on Main Screen
+                    item {
+                        com.example.ui.components.LiveEightGatekeepersBoard(
+                            filters = state.signal.safetyFilters,
+                            passedCount = state.signal.safetyPassedCount,
+                            isWeekendClosed = state.signal.isWeekendClosed,
+                            gatekeeperStatus = state.signal.gatekeeperStatus,
+                            modifier = Modifier.testTag("main_live_filter_board")
+                        )
+                    }
+
+                    // 4 Institutional Confidence Boosters (up to 98%)
+                    item {
+                        ConfidenceBoostersBreakdownCard(
+                            breakdown = state.signal.confidenceBreakdown
+                        )
+                    }
+
+                    // 10-Agent Hive Mind Consensus (Sole Source of Truth)
+                    val hiveReportToDisplay = centralSnapshot?.hiveMindReport ?: state.signal.hiveMind
+                    hiveReportToDisplay?.let { hiveReport ->
+                        item {
+                            HiveMindCommandCard(
+                                report = hiveReport,
+                                onRefreshClick = {
+                                    if (inputMode == SignalInputMode.LIVE_MARKET) {
+                                        viewModel.refreshSignal(bypassNewsShield = true)
+                                    } else {
+                                        viewModel.analyzeManualPrice()
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    // Inside Candle Analysis & Candle Control Gate (> 80)
+                    val insideCandleToDisplay = centralSnapshot?.insideCandleAnalysis ?: state.signal.insideCandle
+                    insideCandleToDisplay?.let { insideCandle ->
+                        item {
+                            InsideCandleAnalysisCard(analysis = insideCandle)
+                        }
+                    }
+
+                    // 6-Layer Central Engine Telemetry & Auto-Execution Backbone
+                    centralSnapshot?.let { snapshot ->
+                        item {
+                            CentralEngineTelemetryCard(
+                                snapshot = snapshot,
+                                onToggleAutoExecute = viewModel::toggleCentralAutoExecution,
+                                onRunCycleNow = {
+                                    if (inputMode == SignalInputMode.LIVE_MARKET) {
+                                        viewModel.refreshSignal(bypassNewsShield = true)
+                                    } else {
+                                        viewModel.analyzeManualPrice()
+                                    }
+                                }
+                            )
+                        }
+                    }
+
                     item {
                         ExecutionDeskCard(
                             signal = state.signal,
@@ -720,25 +892,69 @@ fun SignalEngineScreen(
                         )
                     }
 
-                    // COMPACT Side-by-Side ADX & Fear & Greed Gauges per user request!
-                    item {
-                        CompactDualGaugesRow(
-                            adxValue = state.signal.indicators.adx14,
-                            adxLabel = state.signal.indicators.adxLabelArabic,
-                            fearGreedScore = state.signal.indicators.fearGreedScore,
-                            fearGreedLabel = state.signal.indicators.fearGreedLabelArabic
-                        )
-                    }
+                    if (!state.signal.isBlockedByGatekeepers) {
+                        if (indicatorDisplayMode == IndicatorDisplayMode.RSI_ONLY) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = CardDark,
+                                    border = BorderStroke(1.2.dp, EmeraldTeal.copy(alpha = 0.7f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("signal_rsi_only_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "وضع القائد: RSI (14) فقط",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = EmeraldTeal,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "قيمة RSI الحالية: ${String.format(java.util.Locale.US, "%.1f", state.signal.indicators.rsi14)} • قل «رجع كل المؤشرات» لاستعادة البقية",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.setIndicatorDisplayMode(IndicatorDisplayMode.ALL) },
+                                            border = BorderStroke(1.dp, EmeraldTeal),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("استعادة الكل", color = EmeraldTeal)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // COMPACT Side-by-Side ADX & Fear & Greed Gauges per user request!
+                            item {
+                                CompactDualGaugesRow(
+                                    adxValue = state.signal.indicators.adx14,
+                                    adxLabel = state.signal.indicators.adxLabelArabic,
+                                    fearGreedScore = state.signal.indicators.fearGreedScore,
+                                    fearGreedLabel = state.signal.indicators.fearGreedLabelArabic
+                                )
+                            }
+                        }
 
-                    // 3 Deep Market Power Features (Pulse Meter, Multi-Dim Prediction, Kinetic Memory)
-                    if (multiDimPrediction != null || kineticMatch != null || smartMoneyPulse != null) {
-                        item {
-                            DeepMarketPowerSection(
-                                prediction = multiDimPrediction,
-                                kineticMatch = kineticMatch,
-                                pulse = smartMoneyPulse,
-                                storedPatternCount = sciFiPersisted.kineticPatterns.size
-                            )
+                        // 3 Deep Market Power Features (Pulse Meter, Multi-Dim Prediction, Kinetic Memory)
+                        if (multiDimPrediction != null || kineticMatch != null || smartMoneyPulse != null) {
+                            item {
+                                DeepMarketPowerSection(
+                                    prediction = multiDimPrediction,
+                                    kineticMatch = kineticMatch,
+                                    pulse = smartMoneyPulse,
+                                    storedPatternCount = sciFiPersisted.kineticPatterns.size
+                                )
+                            }
                         }
                     }
 
@@ -787,8 +1003,12 @@ fun SignalEngineScreen(
                             }
 
                             val passed = state.signal.safetyPassedCount
-                            val total = state.signal.safetyFilters.size.coerceAtLeast(7)
-                            val badgeColor = if (passed >= 6) BullishGreen else EmeraldTeal
+                            val total = state.signal.safetyFilters.size.coerceAtLeast(5)
+                            val badgeColor = when {
+                                state.signal.isBlockedByGatekeepers -> BearishRed
+                                passed >= total -> BullishGreen
+                                else -> GoldAccent
+                            }
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -815,7 +1035,7 @@ fun SignalEngineScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "فلاتر الأمان السبعة ($passed / $total)",
+                                            text = "لوحة الفلاتر الحية — $total فلاتر ($passed / $total)",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = TextPrimary,
                                             fontWeight = FontWeight.Bold
@@ -832,8 +1052,10 @@ fun SignalEngineScreen(
                         }
                     }
 
-                    item {
-                        ExecutionTipsAndProximitySection(signal = state.signal)
+                    if (!state.signal.isBlockedByGatekeepers) {
+                        item {
+                            ExecutionTipsAndProximitySection(signal = state.signal)
+                        }
                     }
                 }
             }

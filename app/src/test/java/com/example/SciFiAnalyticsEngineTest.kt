@@ -3,6 +3,7 @@ package com.example
 import com.example.domain.SciFiAnalyticsEngine
 import com.example.model.Candle
 import com.example.model.EconomicNewsEvent
+import com.example.model.GatekeeperStatus
 import com.example.model.IndicatorSnapshot
 import com.example.model.InstrumentCatalog
 import com.example.model.MonitoredOpenTrade
@@ -101,6 +102,9 @@ class SciFiAnalyticsEngineTest {
             takeProfit = if (direction == SignalDirection.BULLISH) price + 35.0 else price - 35.0,
             breakevenTriggerPrice = price + 10.0,
             riskRewardRatio = 2.3,
+            safetyPassedCount = 5,
+            gatekeeperStatus = GatekeeperStatus.CLEAN_PASS,
+            isWeekendClosed = false,
             indicators = ind
         )
     }
@@ -208,7 +212,8 @@ class SciFiAnalyticsEngineTest {
         assertEquals(TwinEmotionalState.DISCIPLINED, twinDisciplined.emotionalState)
 
         val oracle = engine.buildOracleScenario(makeSignal(direction = SignalDirection.BULLISH, confidence = 82))
-        assertEquals(100, oracle.upProbabilityPercent + oracle.downProbabilityPercent)
+        assertEquals(100, oracle.upProbabilityPercent + oracle.downProbabilityPercent + oracle.choppyProbabilityPercent)
+        assertTrue(oracle.choppyProbabilityPercent > 0)
         assertTrue(oracle.upProbabilityPercent > oracle.downProbabilityPercent)
 
         val zones = engine.detectDarkPoolLiquidityZones(makeCandles(35, step = 1.2, spikeIndex = 28), 3050.0)
@@ -245,6 +250,15 @@ class SciFiAnalyticsEngineTest {
             latestSignal = goldenBuySignal
         )
         assertTrue(winWisdom.adviceArabic.contains("5 صفقات رابحة"))
+
+        val blockedSignal = goldenBuySignal.copy(
+            safetyPassedCount = 2,
+            gatekeeperStatus = GatekeeperStatus.BLOCKED,
+            isWeekendClosed = false
+        )
+        val blockedDecree = engine.buildRoyalDecree(blockedSignal)
+        assertFalse(blockedDecree.isActive)
+        assertTrue(blockedDecree.headlineArabic.contains("الفلاتر غير مكتملة"))
     }
 
     @Test

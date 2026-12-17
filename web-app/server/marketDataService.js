@@ -2,7 +2,13 @@
 
 const { MarketDataProvider, findInstrumentBySymbol, findTimeframe, formatPrice } = require('./instruments');
 const { openDerivSocketSession } = require('./derivClient');
-const { analyzeCandles, analyzeManualPrice, computeMarketSentiment } = require('./indicatorEngine');
+const {
+  GatekeeperStatus,
+  isUtcWeekendNow,
+  analyzeCandles,
+  analyzeManualPrice,
+  computeMarketSentiment
+} = require('./indicatorEngine');
 const { buildHeatmapTile, buildWhaleLiquidityNodes, scanNewsForDanger } = require('./sciFiEngine');
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36';
@@ -882,7 +888,14 @@ async function analyzeChartScreenshot({ imageBase64, mimeType }) {
   return JSON.parse(rawJson);
 }
 
-async function fetchMarketHeatmap({ provider = MarketDataProvider.FREE_LIVE, twelveDataApiKey = '', derivAppId = '', derivApiToken = '', preferFreeLiveFeed = true } = {}) {
+async function fetchMarketHeatmap({
+  provider = MarketDataProvider.FREE_LIVE,
+  twelveDataApiKey = '',
+  derivAppId = '',
+  derivApiToken = '',
+  preferFreeLiveFeed = true,
+  utcHourOverride = null
+} = {}) {
   const symbols = ['XAU/USD', 'XAG/USD', 'EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'BTC/USD', 'ETH/USD', 'US30'];
   const tf = findTimeframe('1h');
   const tiles = (
@@ -896,7 +909,26 @@ async function fetchMarketHeatmap({ provider = MarketDataProvider.FREE_LIVE, twe
               : !preferFreeLiveFeed && provider === MarketDataProvider.DERIV && derivAppId
               ? await fetchDerivCandles(inst, tf, derivAppId, derivApiToken)
               : await fetchYahooCandles(inst, tf);
-          return buildHeatmapTile(inst, payload.candles);
+          const evaluated = analyzeCandles({
+            instrument: inst,
+            timeframe: tf,
+            candles: payload.candles,
+            sourceBadge: payload.sourceBadge,
+            utcHourOverride,
+            isWeekendOverride: false,
+            botContext: { multiTimeframeCandles: { H1: payload.candles } }
+          });
+          if (evaluated.isBlockedByGatekeepers) return null;
+          const tile = buildHeatmapTile(inst, payload.candles);
+          if (!tile) return null;
+          return {
+            ...tile,
+            gatekeeperPassedCount: evaluated.safetyPassedCount,
+            gatekeeperStatus: evaluated.gatekeeperStatus,
+            isMediumRisk:
+              evaluated.gatekeeperStatus === GatekeeperStatus.MEDIUM_RISK ||
+              evaluated.gatekeeperStatus === GatekeeperStatus.WARNING
+          };
         } catch (_) {
           return null;
         }
@@ -905,7 +937,7 @@ async function fetchMarketHeatmap({ provider = MarketDataProvider.FREE_LIVE, twe
   ).filter(Boolean);
 
   const whaleNodes = buildWhaleLiquidityNodes(null, [], tiles);
-  return { tiles, whaleNodes };
+  return { tiles, whaleNodes, isWeekendClosed: false };
 }
 
 async function fetchTradingFloorFeeds({ provider = MarketDataProvider.FREE_LIVE, twelveDataApiKey = '', derivAppId = '', derivApiToken = '', preferFreeLiveFeed = true } = {}) {

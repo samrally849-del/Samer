@@ -3,12 +3,20 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.central.CentralEngine
+import com.example.central.CentralEngineSnapshot
 import com.example.data.local.AppSettings
 import com.example.data.local.SettingsRepository
 import com.example.data.remote.BotSignalBackendService
 import com.example.data.remote.MarketDataRepository
 import com.example.data.remote.NewsRepository
 import com.example.data.remote.TelegramRepository
+import com.example.domain.BeastSovereignEngine
+import com.example.domain.BrutalHonestyEngine
+import com.example.domain.HonestTradeAssessment
+import com.example.domain.NIGHT_VISION_WATCHMAN_ARABIC
+import com.example.domain.NightVisionState
+import com.example.model.GatekeeperStatus
 import com.example.domain.PriceAccuracyResult
 import com.example.domain.TechnicalIndicatorEngine
 import com.example.domain.evaluatePriceAccuracy
@@ -52,6 +60,11 @@ enum class SignalInputMode(val arabicLabel: String) {
     MANUAL_PRICE("إدخال السعر يدوياً")
 }
 
+enum class IndicatorDisplayMode(val arabicLabel: String) {
+    ALL("كل المؤشرات"),
+    RSI_ONLY("RSI فقط")
+}
+
 sealed interface SignalUiState {
     data object Loading : SignalUiState
     data class Success(
@@ -78,8 +91,15 @@ class SignalEngineViewModel(
     private val botSignalBackendService: BotSignalBackendService = BotSignalBackendService(
         marketDataRepository = marketDataRepository,
         indicatorEngine = indicatorEngine
-    )
+    ),
+    private val centralEngine: CentralEngine? = null
 ) : ViewModel() {
+
+    val centralEngineSnapshot: StateFlow<CentralEngineSnapshot>? = centralEngine?.snapshot
+
+    fun toggleCentralAutoExecution(enabled: Boolean) {
+        centralEngine?.setAutoExecutionEnabled(enabled)
+    }
 
     private val _inputMode = MutableStateFlow(SignalInputMode.LIVE_MARKET)
     val inputMode: StateFlow<SignalInputMode> = _inputMode.asStateFlow()
@@ -178,6 +198,26 @@ class SignalEngineViewModel(
     private val _priceAccuracyStatus = MutableStateFlow<PriceAccuracyResult?>(null)
     val priceAccuracyStatus: StateFlow<PriceAccuracyResult?> = _priceAccuracyStatus.asStateFlow()
 
+    private val _nightVisionOverride = MutableStateFlow<Boolean?>(null)
+    private val _nightVisionState = MutableStateFlow(
+        BeastSovereignEngine.evaluateNightVision(currentUtcHour())
+    )
+    val nightVisionState: StateFlow<NightVisionState> = _nightVisionState.asStateFlow()
+
+    private val _honestyOppositionEvent = MutableStateFlow<Pair<Long, HonestTradeAssessment>?>(null)
+    val honestyOppositionEvent: StateFlow<Pair<Long, HonestTradeAssessment>?> = _honestyOppositionEvent.asStateFlow()
+
+    private val _indicatorDisplayMode = MutableStateFlow(IndicatorDisplayMode.ALL)
+    val indicatorDisplayMode: StateFlow<IndicatorDisplayMode> = _indicatorDisplayMode.asStateFlow()
+
+    fun setIndicatorDisplayMode(mode: IndicatorDisplayMode) {
+        _indicatorDisplayMode.value = mode
+    }
+
+    fun dismissHonestyOpposition() {
+        _honestyOppositionEvent.value = null
+    }
+
     private var defaultsApplied = false
     private var fetchJob: Job? = null
     private var newsJob: Job? = null
@@ -218,11 +258,29 @@ class SignalEngineViewModel(
     }
 
     fun openSimulatedTrade() {
-        val currentSuccess = _signalState.value as? SignalUiState.Success ?: return
-        val sig = currentSuccess.signal
-        val effectiveDir = when (sig.direction) {
+        tryOpenHonestSimulatedTrade(requestedDirection = null, hasDangerNews = false)
+    }
+
+    fun tryOpenHonestSimulatedTrade(
+        requestedDirection: SignalDirection? = null,
+        hasDangerNews: Boolean = false
+    ): HonestTradeAssessment {
+        val currentSuccess = _signalState.value as? SignalUiState.Success
+        val sig = currentSuccess?.signal
+        val assessment = BrutalHonestyEngine.evaluateTradeDecision(
+            signal = sig,
+            requestedDirection = requestedDirection,
+            sentiment = _marketSentiment.value,
+            hasDangerNews = hasDangerNews
+        )
+        _honestyOppositionEvent.value = System.currentTimeMillis() to assessment
+        if (!assessment.isApproved || currentSuccess == null || sig == null) {
+            return assessment
+        }
+
+        val effectiveDir = when (val req = requestedDirection ?: sig.direction) {
             SignalDirection.NEUTRAL -> if (sig.takeProfit >= sig.entryPrice) SignalDirection.BULLISH else SignalDirection.BEARISH
-            else -> sig.direction
+            else -> req
         }
         val entry = sig.currentPrice
         val riskDist = kotlin.math.abs(sig.entryPrice - sig.stopLoss).coerceAtLeast(sig.instrument.pipSize * 4.0)
@@ -243,10 +301,49 @@ class SignalEngineViewModel(
             pnlUsd = 0.0,
             status = SimulatedTradeStatus.OPEN
         )
+        return assessment
     }
 
     fun closeSimulatedTrade() {
         _simulatedTrade.value = null
+    }
+
+    fun closeHalfSimulatedTrade() {
+        val current = _simulatedTrade.value ?: return
+        if (current.status != SimulatedTradeStatus.OPEN || current.halfClosed) return
+        val halfPnl = current.pnlUsd * 0.5
+        val remainingLot = (current.lotSize * 0.5).coerceAtLeast(0.01)
+        val breakEvenSl = when (current.direction) {
+            SignalDirection.BULLISH -> max(current.stopLoss, current.entryPrice)
+            SignalDirection.BEARISH -> kotlin.math.min(current.stopLoss, current.entryPrice)
+            SignalDirection.NEUTRAL -> current.stopLoss
+        }
+        _simulatedTrade.value = current.copy(
+            lotSize = remainingLot,
+            stopLoss = breakEvenSl,
+            pnlUsd = current.realizedPartialPnlUsd + halfPnl + (current.pnlUsd - current.realizedPartialPnlUsd) * 0.5,
+            realizedPartialPnlUsd = current.realizedPartialPnlUsd + halfPnl,
+            halfClosed = true,
+            promptedHalfClose = true
+        )
+    }
+
+    fun dismissHalfClosePrompt() {
+        val current = _simulatedTrade.value ?: return
+        if (current.status != SimulatedTradeStatus.OPEN) return
+        _simulatedTrade.value = current.copy(promptedHalfClose = true)
+    }
+
+    fun setNightVisionOverride(forceActive: Boolean?) {
+        _nightVisionOverride.value = forceActive
+        _nightVisionState.value = BeastSovereignEngine.evaluateNightVision(
+            utcHour = currentUtcHour(),
+            candles = cachedCandles,
+            isWatchmanOverrideEnabled = forceActive
+        )
+        if (!_nightVisionState.value.signalsSuppressed && _inputMode.value == SignalInputMode.LIVE_MARKET) {
+            refreshSignal(bypassNewsShield = false, silent = false)
+        }
     }
 
     fun refreshSimulatedTradeTick() {
@@ -275,13 +372,30 @@ class SignalEngineViewModel(
         if (current.status != SimulatedTradeStatus.OPEN) return
         if (!current.symbol.equals(instrument.symbol, ignoreCase = true)) return
 
-        val updated = evaluateSimulatedTradeTick(current, newPrice, instrument)
+        val updated = evaluateSimulatedTradeTick(
+            trade = current,
+            newPrice = newPrice,
+            instrument = instrument,
+            enableProfitLock80AutoClose = true
+        )
         _simulatedTrade.value = updated
         if (updated.status != SimulatedTradeStatus.OPEN) {
+            val won = updated.status == SimulatedTradeStatus.HIT_TARGET
             botSignalBackendService.recordTradeOutcome(
                 symbol = updated.symbol,
-                isWin = updated.status == SimulatedTradeStatus.HIT_TARGET
+                isWin = won
             )
+            if (centralEngine != null) {
+                val activeFilters = (_signalState.value as? SignalUiState.Success)?.signal?.safetyFilters.orEmpty()
+                viewModelScope.launch {
+                    centralEngine.recordTradeOutcomeAndLearn(
+                        isWin = won,
+                        symbol = updated.symbol,
+                        filterResults = activeFilters,
+                        pnlUsd = updated.pnlUsd
+                    )
+                }
+            }
         }
     }
 
@@ -302,19 +416,42 @@ class SignalEngineViewModel(
         candles: List<Candle>,
         recommendedLot: Double,
         isSilent: Boolean,
-        brokerRefOverride: Double? = null
+        brokerRefOverride: Double? = null,
+        bypassNightVision: Boolean = false
     ) {
-        recomputePriceAccuracy(signal, overrideBrokerPrice = brokerRefOverride)
+        val nvState = BeastSovereignEngine.evaluateNightVision(
+            utcHour = currentUtcHour(),
+            candles = candles,
+            isWatchmanOverrideEnabled = _nightVisionOverride.value
+        )
+        _nightVisionState.value = nvState
+
+        centralEngine?.syncSignalFromExternalUpdate(signal, candles, _newsShieldState.value)
+        val syncedSignal = centralEngine?.snapshot?.value?.latestSignal
+            ?.takeIf { it.instrument.symbol == signal.instrument.symbol && it.timeframe == signal.timeframe }
+            ?: signal
+        val effectiveSignal = if (nvState.signalsSuppressed && !bypassNightVision) {
+            syncedSignal.copy(
+                direction = SignalDirection.NEUTRAL,
+                gatekeeperStatus = GatekeeperStatus.BLOCKED,
+                summaryArabic = "🌙 الرؤية الليلية (وضع الحارس): $NIGHT_VISION_WATCHMAN_ARABIC",
+                strongForecastArabic = "جلسة هادئة (${nvState.sessionLabelArabic}) — بيست يراقب السوق بصمت."
+            )
+        } else {
+            syncedSignal
+        }
+
+        recomputePriceAccuracy(effectiveSignal, overrideBrokerPrice = brokerRefOverride)
         _signalState.value = SignalUiState.Success(
-            signal = signal,
+            signal = effectiveSignal,
             candles = candles,
             recommendedLotSize = recommendedLot
         )
-        _marketSentiment.value = computeMarketSentiment(signal)
+        _marketSentiment.value = computeMarketSentiment(effectiveSignal)
 
-        val signature = "${signal.instrument.symbol}_${signal.timeframe.shortLabel}_${signal.direction.name}_${signal.confidencePercent}"
-        val blocked = _priceAccuracyStatus.value?.isBlocked == true
-        if (!blocked && signal.confidencePercent >= 90 && signal.direction != SignalDirection.NEUTRAL) {
+        val signature = "${effectiveSignal.instrument.symbol}_${effectiveSignal.timeframe.shortLabel}_${effectiveSignal.direction.name}_${effectiveSignal.confidencePercent}"
+        val blocked = (_priceAccuracyStatus.value?.isBlocked == true) || effectiveSignal.isBlockedByGatekeepers
+        if (!blocked && effectiveSignal.confidencePercent >= 90 && effectiveSignal.direction != SignalDirection.NEUTRAL) {
             if (!isSilent || signature != lastShockSignature) {
                 lastShockSignature = signature
                 _shockEffectEventId.value += 1
@@ -324,9 +461,9 @@ class SignalEngineViewModel(
         }
 
         if (!blocked) {
-            updateSimulatedTradePrice(signal.currentPrice, signal.instrument)
+            updateSimulatedTradePrice(effectiveSignal.currentPrice, effectiveSignal.instrument)
         }
-        refreshAdvancedNewsImpact(signal, candles)
+        refreshAdvancedNewsImpact(effectiveSignal, candles)
     }
 
     private fun startLiveCountdownAndStream() {
@@ -525,7 +662,19 @@ class SignalEngineViewModel(
     }
 
     fun sendCurrentSignalToTelegram() {
+        if (_nightVisionState.value.signalsSuppressed) {
+            _telegramFeedback.value = "🌙 وضع الحارس الليلي: $NIGHT_VISION_WATCHMAN_ARABIC"
+            return
+        }
         val currentSuccess = _signalState.value as? SignalUiState.Success ?: return
+        if (currentSuccess.signal.isBlockedByGatekeepers) {
+            _telegramFeedback.value = if (currentSuccess.signal.isWeekendClosed) {
+                "🏖️ السوق مغلق (عطلة نهاية الأسبوع) — ⏸️ السوق مغلق أو الفلاتر غير مكتملة"
+            } else {
+                "⏸️ السوق مغلق أو الفلاتر غير مكتملة"
+            }
+            return
+        }
         val settings = _settingsState.value
         viewModelScope.launch {
             _sendingTelegram.value = true
@@ -590,24 +739,40 @@ class SignalEngineViewModel(
                     fetched
                 }
 
-                val analysis = botSignalBackendService.analyzeManualSignal(
-                    instrument = instrument,
-                    timeframe = timeframe,
-                    manualPrice = price,
-                    optionalHigh = optHigh,
-                    optionalLow = optLow,
-                    optionalPrevClose = optPrev,
-                    baseCandles = baseCandles,
-                    provider = settings.dataProvider,
-                    derivAppId = settings.derivAppId,
-                    derivApiToken = settings.derivApiToken,
-                    targetRiskReward = settings.targetRiskReward.toDouble(),
-                    atrStopMultiplier = settings.atrStopMultiplier.toDouble()
-                )
+                val pipelineSignalAndCandles = if (centralEngine != null) {
+                    val centralRes = centralEngine.runManualPriceCycle(
+                        instrument = instrument,
+                        timeframe = timeframe,
+                        manualPrice = price,
+                        optionalHigh = optHigh,
+                        optionalLow = optLow,
+                        optionalPrevClose = optPrev,
+                        baseCandles = baseCandles,
+                        settings = settings,
+                        newsShield = _newsShieldState.value
+                    )
+                    centralRes.signal to centralRes.candles
+                } else {
+                    val analysis = botSignalBackendService.analyzeManualSignal(
+                        instrument = instrument,
+                        timeframe = timeframe,
+                        manualPrice = price,
+                        optionalHigh = optHigh,
+                        optionalLow = optLow,
+                        optionalPrevClose = optPrev,
+                        baseCandles = baseCandles,
+                        provider = settings.dataProvider,
+                        derivAppId = settings.derivAppId,
+                        derivApiToken = settings.derivApiToken,
+                        targetRiskReward = settings.targetRiskReward.toDouble(),
+                        atrStopMultiplier = settings.atrStopMultiplier.toDouble()
+                    )
+                    analysis.signal to analysis.candles
+                }
                 onSignalUpdated(
-                    signal = analysis.signal,
-                    candles = analysis.candles,
-                    recommendedLot = computeLot(analysis.signal),
+                    signal = pipelineSignalAndCandles.first,
+                    candles = pipelineSignalAndCandles.second,
+                    recommendedLot = computeLot(pipelineSignalAndCandles.first),
                     isSilent = false
                 )
             } catch (e: CancellationException) {
@@ -620,7 +785,11 @@ class SignalEngineViewModel(
         }
     }
 
-    fun refreshSignal(bypassNewsShield: Boolean = false, silent: Boolean = false) {
+    fun refreshSignal(
+        bypassNewsShield: Boolean = false,
+        silent: Boolean = false,
+        bypassNightVision: Boolean = false
+    ) {
         if (!silent) {
             fetchJob?.cancel()
         } else if (fetchJob?.isActive == true) {
@@ -644,39 +813,73 @@ class SignalEngineViewModel(
                     return@launch
                 }
 
-                val backendResult = botSignalBackendService.analyzeLiveSignal(
-                    instrument = instrument,
-                    timeframe = timeframe,
-                    provider = settings.dataProvider,
-                    twelveDataApiKey = settings.twelveDataApiKey,
-                    derivAppId = settings.derivAppId,
-                    derivApiToken = settings.derivApiToken,
-                    preferFreeFeed = settings.preferFreeLiveFeed,
-                    targetRiskReward = settings.targetRiskReward.toDouble(),
-                    atrStopMultiplier = settings.atrStopMultiplier.toDouble()
-                )
-                backendResult.fold(
-                    onSuccess = { analysis ->
-                        cachedSymbol = instrument.symbol
-                        cachedTimeframe = timeframe
-                        cachedCandles = analysis.candles
-                        latestFeedBrokerReferencePrice = analysis.brokerReferencePrice
-                        _lastTickClockText.value = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-                        onSignalUpdated(
-                            signal = analysis.signal,
-                            candles = analysis.candles,
-                            recommendedLot = computeLot(analysis.signal),
-                            isSilent = silent
-                        )
-                    },
-                    onFailure = { err ->
-                        if (!silent) {
-                            _signalState.value = SignalUiState.Error(
-                                err.localizedMessage ?: "تعذر جلب بيانات السوق."
+                if (centralEngine != null) {
+                    val centralResult = centralEngine.runFullLiveCycle(
+                        instrument = instrument,
+                        timeframe = timeframe,
+                        settings = settings,
+                        allowAutoExecute = false,
+                        newsShield = _newsShieldState.value
+                    )
+                    centralResult.fold(
+                        onSuccess = { res ->
+                            cachedSymbol = instrument.symbol
+                            cachedTimeframe = timeframe
+                            cachedCandles = res.candles
+                            latestFeedBrokerReferencePrice = res.brokerReferencePrice
+                            _lastTickClockText.value = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                            onSignalUpdated(
+                                signal = res.signal,
+                                candles = res.candles,
+                                recommendedLot = computeLot(res.signal),
+                                isSilent = silent,
+                                bypassNightVision = bypassNightVision
                             )
+                        },
+                        onFailure = { err ->
+                            if (!silent) {
+                                _signalState.value = SignalUiState.Error(
+                                    err.localizedMessage ?: "تعذر جلب بيانات السوق."
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                } else {
+                    val backendResult = botSignalBackendService.analyzeLiveSignal(
+                        instrument = instrument,
+                        timeframe = timeframe,
+                        provider = settings.dataProvider,
+                        twelveDataApiKey = settings.twelveDataApiKey,
+                        derivAppId = settings.derivAppId,
+                        derivApiToken = settings.derivApiToken,
+                        preferFreeFeed = settings.preferFreeLiveFeed,
+                        targetRiskReward = settings.targetRiskReward.toDouble(),
+                        atrStopMultiplier = settings.atrStopMultiplier.toDouble()
+                    )
+                    backendResult.fold(
+                        onSuccess = { analysis ->
+                            cachedSymbol = instrument.symbol
+                            cachedTimeframe = timeframe
+                            cachedCandles = analysis.candles
+                            latestFeedBrokerReferencePrice = analysis.brokerReferencePrice
+                            _lastTickClockText.value = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                            onSignalUpdated(
+                                signal = analysis.signal,
+                                candles = analysis.candles,
+                                recommendedLot = computeLot(analysis.signal),
+                                isSilent = silent,
+                                bypassNightVision = bypassNightVision
+                            )
+                        },
+                        onFailure = { err ->
+                            if (!silent) {
+                                _signalState.value = SignalUiState.Error(
+                                    err.localizedMessage ?: "تعذر جلب بيانات السوق."
+                                )
+                            }
+                        }
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -690,8 +893,7 @@ class SignalEngineViewModel(
     }
 
     fun getCurrentTradingSessions(): Pair<Int, List<TradingSessionInfo>> {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        val hourUtc = cal.get(Calendar.HOUR_OF_DAY)
+        val hourUtc = currentUtcHour()
         val sessions = listOf(
             TradingSessionInfo("سيدني", 21, 6, hourUtc >= 21 || hourUtc < 6),
             TradingSessionInfo("طوكيو", 0, 9, hourUtc in 0..8),
@@ -699,6 +901,11 @@ class SignalEngineViewModel(
             TradingSessionInfo("نيويورك", 12, 21, hourUtc in 12..20)
         )
         return hourUtc to sessions
+    }
+
+    private fun currentUtcHour(): Int {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        return cal.get(Calendar.HOUR_OF_DAY)
     }
 
     fun getHourlyVolatilityProfile(candles: List<Candle>): List<Pair<String, Double>> {
@@ -738,7 +945,8 @@ class SignalEngineViewModel(
         private val telegramRepository: TelegramRepository,
         private val indicatorEngine: TechnicalIndicatorEngine,
         private val settingsRepository: SettingsRepository,
-        private val botSignalBackendService: BotSignalBackendService? = null
+        private val botSignalBackendService: BotSignalBackendService? = null,
+        private val centralEngine: CentralEngine? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -751,7 +959,8 @@ class SignalEngineViewModel(
                 botSignalBackendService = botSignalBackendService ?: BotSignalBackendService(
                     marketDataRepository = marketDataRepository,
                     indicatorEngine = indicatorEngine
-                )
+                ),
+                centralEngine = centralEngine
             ) as T
         }
     }
@@ -767,8 +976,8 @@ fun computeMarketSentiment(signal: SignalResult): MarketSentimentLevel {
             atrRatio >= 0.008 ||
             ind.fearGreedScore !in 20..80 -> MarketSentimentLevel.EXPLOSIVE
         signal.direction == SignalDirection.NEUTRAL ||
-            ind.adx14 < 18.0 ||
-            signal.safetyPassedCount <= 3 -> MarketSentimentLevel.CHOPPY
+            ind.adx14 < 15.0 ||
+            signal.safetyPassedCount <= 2 -> MarketSentimentLevel.CHOPPY
         else -> MarketSentimentLevel.CALM
     }
 }
@@ -776,28 +985,46 @@ fun computeMarketSentiment(signal: SignalResult): MarketSentimentLevel {
 fun evaluateSimulatedTradeTick(
     trade: SimulatedTrade,
     newPrice: Double,
-    instrument: TradingInstrument
+    instrument: TradingInstrument,
+    enableProfitLock80AutoClose: Boolean = false
 ): SimulatedTrade {
     if (trade.status != SimulatedTradeStatus.OPEN) return trade
 
-    val nextStatus = when (trade.direction) {
-        SignalDirection.BULLISH -> when {
+    val totalTargetDist = kotlin.math.abs(trade.takeProfit - trade.entryPrice).coerceAtLeast(instrument.pipSize * 4.0)
+    val favorableDist = if (trade.direction == SignalDirection.BEARISH) {
+        trade.entryPrice - newPrice
+    } else {
+        newPrice - trade.entryPrice
+    }
+    val progressRatio = favorableDist / totalTargetDist
+    val profitLock = BeastSovereignEngine.evaluateProfitLock(
+        progressRatio = progressRatio,
+        alreadyPrompted50 = trade.promptedHalfClose,
+        alreadyHalfClosed = trade.halfClosed,
+        alreadyAutoClosed80 = trade.closedAt80Auto
+    )
+
+    val autoClosed80Now = enableProfitLock80AutoClose && profitLock.shouldAutoClose80
+    val nextStatus = when {
+        autoClosed80Now -> SimulatedTradeStatus.HIT_TARGET
+        trade.direction == SignalDirection.BULLISH -> when {
             newPrice >= trade.takeProfit -> SimulatedTradeStatus.HIT_TARGET
             newPrice <= trade.stopLoss -> SimulatedTradeStatus.HIT_STOP_LOSS
             else -> SimulatedTradeStatus.OPEN
         }
-        SignalDirection.BEARISH -> when {
+        trade.direction == SignalDirection.BEARISH -> when {
             newPrice <= trade.takeProfit -> SimulatedTradeStatus.HIT_TARGET
             newPrice >= trade.stopLoss -> SimulatedTradeStatus.HIT_STOP_LOSS
             else -> SimulatedTradeStatus.OPEN
         }
-        SignalDirection.NEUTRAL -> SimulatedTradeStatus.OPEN
+        else -> SimulatedTradeStatus.OPEN
     }
 
-    val effectivePrice = when (nextStatus) {
-        SimulatedTradeStatus.HIT_TARGET -> trade.takeProfit
-        SimulatedTradeStatus.HIT_STOP_LOSS -> trade.stopLoss
-        SimulatedTradeStatus.OPEN -> newPrice
+    val effectivePrice = when {
+        autoClosed80Now -> newPrice
+        nextStatus == SimulatedTradeStatus.HIT_TARGET -> trade.takeProfit
+        nextStatus == SimulatedTradeStatus.HIT_STOP_LOSS -> trade.stopLoss
+        else -> newPrice
     }
 
     val signedDiff = if (trade.direction == SignalDirection.BEARISH) {
@@ -806,15 +1033,29 @@ fun evaluateSimulatedTradeTick(
         effectivePrice - trade.entryPrice
     }
 
-    val pnlUsd = when {
+    val openLegPnl = when {
         instrument.symbol.endsWith("/JPY") -> (signedDiff / instrument.pipSize) * 6.8 * trade.lotSize
         instrument.category.name == "CRYPTO" || instrument.category.name == "INDICES" -> signedDiff * trade.lotSize
         else -> signedDiff * instrument.contractSize * trade.lotSize
     }
+    val totalPnlUsd = trade.realizedPartialPnlUsd + openLegPnl
+
+    val adjustedStopLoss = if (nextStatus == SimulatedTradeStatus.OPEN && favorableDist >= totalTargetDist * 0.5) {
+        when (trade.direction) {
+            SignalDirection.BULLISH -> kotlin.math.max(trade.stopLoss, trade.entryPrice)
+            SignalDirection.BEARISH -> kotlin.math.min(trade.stopLoss, trade.entryPrice)
+            SignalDirection.NEUTRAL -> trade.stopLoss
+        }
+    } else {
+        trade.stopLoss
+    }
 
     return trade.copy(
         currentPrice = effectivePrice,
-        pnlUsd = pnlUsd,
-        status = nextStatus
+        stopLoss = adjustedStopLoss,
+        pnlUsd = totalPnlUsd,
+        status = nextStatus,
+        progressToTargetPercent = profitLock.progressPercent.coerceIn(0, 100),
+        closedAt80Auto = trade.closedAt80Auto || autoClosed80Now
     )
 }

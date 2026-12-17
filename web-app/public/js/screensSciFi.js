@@ -61,6 +61,14 @@ window.SamerScreensSciFi = (function () {
         isBullish: true
       };
     }
+    if (signal.isBlockedByGatekeepers || signal.gatekeeperStatus === 'BLOCKED') {
+      return {
+        isActive: false,
+        headlineArabic: '⏸️ الفلاتر غير مكتملة',
+        subDetailArabic: `الفلاتر الأساسية: ${signal.safetyPassedCount ?? 0}/5 ناجح — يلزم 3/5 على الأقل لفتح الإشارة`,
+        isBullish: true
+      };
+    }
     const isGolden = signal.direction !== 'NEUTRAL' && signal.confidencePercent >= 85;
     const whale = Boolean(signal.indicators?.whaleDetected);
     const active = whale || isGolden;
@@ -103,7 +111,7 @@ window.SamerScreensSciFi = (function () {
       return {
         titleArabic: 'حكمة اليوم من بيست',
         focusTagArabic: 'كسر موجة التسرع',
-        adviceArabic: 'خسارتان متتاليتان ترفعان خطر التداول الانتقامي — خفف المخاطرة لنصف المعتاد ولا تدخل إلا بتوافق 6/7 فلاتر.'
+        adviceArabic: 'خسارتان متتاليتان ترفعان خطر التداول الانتقامي — خفف المخاطرة لنصف المعتاد ولا تدخل إلا بتوافق 4/5 فلاتر.'
       };
     }
     if (losses === 1) {
@@ -124,358 +132,21 @@ window.SamerScreensSciFi = (function () {
       return {
         titleArabic: 'حكمة اليوم من بيست',
         focusTagArabic: 'ثبات المنتصرين',
-        adviceArabic: `أداؤك قوي بـ ${wins} صفقات رابحة مقابل ${lostTotal} خاسرة — احذر من الثقة المفرطة وحافظ على لوت ثابت وصرامة الفلاتر السبعة.`
+        adviceArabic: `أداؤك قوي بـ ${wins} صفقات رابحة مقابل ${lostTotal} خاسرة — احذر من الثقة المفرطة وحافظ على لوت ثابت وانضباط الفلاتر الخمسة.`
       };
     }
-    if (state.signal && state.signal.safetyPassedCount < 5) {
+    if (state.signal && state.signal.safetyPassedCount <= 2) {
       return {
         titleArabic: 'حكمة اليوم من بيست',
         focusTagArabic: 'صبر القناص',
-        adviceArabic: `السوق على ${state.signal.instrument?.symbol} يمرر ${state.signal.safetyPassedCount}/7 فلاتر فقط — الصبر هو سلاح القناص حتى تكتمل الشروط.`
+        adviceArabic: `السوق على ${state.signal.instrument?.symbol} يمرر ${state.signal.safetyPassedCount}/5 فلاتر فقط — يلزم 3/5 على الأقل لفتح الإشارة.`
       };
     }
     return {
       titleArabic: 'حكمة اليوم من بيست',
       focusTagArabic: 'القيادة المتزنة',
-      adviceArabic: 'عرشك متوازن اليوم: راقب افتتاح لندن ونيويورك، التزم بلوت مدروس، ولا تضغط دخول إلا بعد مرور الفلاتر السبعة.'
+      adviceArabic: 'عرشك متوازن اليوم: راقب توافق EMA 50 (15m) مع ADX ≥ 15، والتزم بلوت مدروس مع الفلاتر الخمسة.'
     };
-  }
-
-  function renderHolographicDesk(container, state, actions) {
-    container.replaceChildren();
-    const stack = el('div', 'throne-stack');
-
-    // Airplane flyover effect
-    if (state.airplaneKey > 0) {
-      const stage = el('div', 'airplane-stage');
-      const plane = el('span', 'flying-plane', '✈️');
-      stage.appendChild(plane);
-      stack.appendChild(stage);
-    }
-
-    // 1. JARVIS / BEAST Hands-Free Voice Telemetry Panel
-    const voiceCard = el('div', `card glow holo-float-panel`);
-    const vHdr = el('div', 'row-between');
-    const vLeft = el('div');
-    vLeft.appendChild(el('div', 'hud-tag', 'STARK HOLOGRAPHIC DESK • VOICE COMMAND'));
-    vLeft.appendChild(
-      el(
-        'div',
-        'section-title',
-        state.beastListening ? '🎙️ الاستماع المستمر نشط — تحدث الآن' : '🎙️ اضغط في أي مكان لتفعيل التحكم الصوتي'
-      )
-    );
-    const vBtns = el('div');
-    vBtns.style.display = 'flex';
-    vBtns.style.gap = '8px';
-    const micBtn = el('button', state.beastListening ? 'btn-primary' : 'btn-outline', state.beastListening ? '🎙️ يستمع' : '🎙️ تفعيل');
-    micBtn.onclick = () => actions.activateBeastHandsFree();
-    const scanBtn = el('button', 'btn-outline', '🔄 مسح');
-    scanBtn.onclick = () => actions.analyzePairVoice(state.selectedSymbol, state.selectedTimeframe, true);
-    vBtns.append(micBtn, scanBtn);
-    vHdr.append(vLeft, vBtns);
-    voiceCard.appendChild(vHdr);
-
-    const statusBubble = el('div', '');
-    statusBubble.style.marginTop = '10px';
-    statusBubble.style.padding = '10px 12px';
-    statusBubble.style.borderRadius = '14px';
-    statusBubble.style.background = 'rgba(2, 8, 18, 0.72)';
-    statusBubble.style.border = '1px solid rgba(56, 189, 248, 0.45)';
-    statusBubble.appendChild(el('div', '', `🤖 ${state.beastReplyBubble}`));
-    if (state.lastHeardTranscript) {
-      const tr = el('div', 'muted', `🗣️ آخر أمر صوتي: "${state.lastHeardTranscript}"`);
-      tr.style.color = 'var(--gold)';
-      tr.style.marginTop = '4px';
-      statusBubble.appendChild(tr);
-    }
-    if (state.voiceError) {
-      const ve = el('div', 'muted', state.voiceError);
-      ve.style.color = 'var(--amber)';
-      ve.style.marginTop = '4px';
-      statusBubble.appendChild(ve);
-    }
-    voiceCard.appendChild(statusBubble);
-
-    // Quick clickable voice command examples
-    const exRow = el('div', 'chips-scroll');
-    exRow.style.marginTop = '8px';
-    ['اعطيني تحليل الذهب 15 دقيقة', 'تحليل اليورو 5 دقائق', 'تحليل الباوند ساعة', 'افتح الإعدادات'].forEach((phrase) => {
-      const chip = el('button', 'tf-chip', `🎙️ "${phrase}"`);
-      chip.style.fontSize = '12px';
-      chip.onclick = () => {
-        state.lastHeardTranscript = phrase;
-        const parsed = window.SamerEffects.parseBeastVoiceCommand(phrase);
-        if (parsed) actions.executeBeastCommand(parsed);
-      };
-      exRow.appendChild(chip);
-    });
-    voiceCard.appendChild(exRow);
-    stack.appendChild(voiceCard);
-
-    // 2. Pair & Timeframe Quick Holographic Bar
-    const selectorCard = el('div', 'card');
-    const pRow = el('div', 'chips-scroll');
-    ['XAU/USD', 'EUR/USD', 'GBP/USD', 'USD/JPY', 'BTC/USD', 'XAG/USD'].forEach((sym) => {
-      const btn = el('button', `instrument-chip num ${state.selectedSymbol === sym ? 'active' : ''}`, sym);
-      btn.onclick = () => actions.selectInstrument(sym);
-      pRow.appendChild(btn);
-    });
-    const tfRow = el('div', 'chips-scroll');
-    ['5m', '15m', '30m', '1h', '4h', '1d'].forEach((tf) => {
-      const btn = el('button', `tf-chip num ${state.selectedTimeframe === tf ? 'active' : ''}`, tf.toUpperCase());
-      btn.onclick = () => actions.selectTimeframe(tf);
-      tfRow.appendChild(btn);
-    });
-    selectorCard.append(pRow, tfRow);
-    stack.appendChild(selectorCard);
-
-    // 3. Centerpiece Floating Holographic Circle + 7 Orbital Filter Nodes + Live Source & Price Sync
-    const sig = state.signal;
-    const dec = sig?.instrument?.decimals ?? 2;
-    const priceAcc = actions.getPriceAccuracyCheck
-      ? actions.getPriceAccuracyCheck(sig)
-      : { isBlocked: false, diffPercent: 0, appPrice: 0, brokerPrice: null, warningMessage: null };
-    const isBlocked = Boolean(priceAcc.isBlocked);
-    const isBull = sig?.direction === 'BULLISH';
-    const isBear = sig?.direction === 'BEARISH';
-    const accent = isBlocked ? '#FF4D6D' : isBull ? '#22F5A8' : isBear ? '#FF4D6D' : '#00E5FF';
-
-    const reactorCard = el('div', `card glow holo-float-panel ${isBlocked ? 'bearish' : ''}`);
-    const rHdr = el('div', 'row-between');
-    rHdr.appendChild(el('div', 'hud-tag', 'ARC REACTOR SIGNAL CORE'));
-    rHdr.appendChild(
-      el(
-        'span',
-        `badge ${isBlocked ? 'bear' : sig && sig.safetyPassedCount >= 5 ? 'bull' : 'amber'} num`,
-        isBlocked ? 'إشارة محجوبة (>0.1%)' : `${sig ? sig.safetyPassedCount : 0}/7 فلاتر`
-      )
-    );
-    reactorCard.appendChild(rHdr);
-
-    if (sig) {
-      const srcRow = el('div', 'row-between');
-      srcRow.style.margin = '8px 0 4px';
-      srcRow.appendChild(el('span', 'badge teal', sig.sourceBadge || 'Live Price from: Deriv'));
-      srcRow.appendChild(el('span', 'badge gold num', `${sig.instrument.symbol}: ${formatP(sig.currentPrice, dec)}`));
-      reactorCard.appendChild(srcRow);
-    }
-
-    if (isBlocked) {
-      const warnCard = el('div', 'card bearish');
-      warnCard.dataset.priceMismatchAlert = 'true';
-      warnCard.style.margin = '12px 0';
-      warnCard.style.textAlign = 'center';
-      const warnTitle = el('div', 'section-title', priceAcc.warningMessage || '⚠️ فرق السعر كبير! تحقق من المزامنة');
-      warnTitle.style.color = '#FF596B';
-      const warnDetail = el(
-        'div',
-        'num',
-        `سعر التطبيق: ${formatP(priceAcc.appPrice, dec)} | سعر البروكر/MT5: ${formatP(priceAcc.brokerPrice, dec)} | الفرق: ${Number(priceAcc.diffPercent).toFixed(2)}%`
-      );
-      warnDetail.style.marginTop = '6px';
-      const warnHint = el('div', 'muted', 'تم حجب الإشارة لأن الفرق يتجاوز 0.1%. أدخل سعر MT5 ثم اضغط مزامنة السعر.');
-      warnHint.style.marginTop = '4px';
-      warnCard.append(warnTitle, warnDetail, warnHint);
-      reactorCard.appendChild(warnCard);
-    } else {
-      const reactorStage = el('div', 'stark-reactor-stage');
-      const orbitRing = el('div', 'stark-orbit-ring');
-      reactorStage.appendChild(orbitRing);
-
-      const coreCircle = el('div', 'stark-core-circle');
-      coreCircle.style.borderColor = accent;
-      const coreCanvas = el('canvas');
-      coreCircle.appendChild(coreCanvas);
-
-      const symLbl = el('div', 'num', sig?.instrument?.symbol || state.selectedSymbol);
-      symLbl.style.fontSize = '12px';
-      symLbl.style.fontWeight = '800';
-      symLbl.style.color = 'var(--teal)';
-      const tfLbl = el('div', 'hud-tag', (sig?.timeframe?.shortLabel || state.selectedTimeframe).toUpperCase());
-      const arrow = el('div', 'hero-arrow', state.loadingSignal ? '⏳' : isBull ? '↑' : isBear ? '↓' : '⏸');
-      arrow.style.color = accent;
-      arrow.style.fontSize = '30px';
-      const dirLbl = el(
-        'div',
-        'hero-dir',
-        state.loadingSignal ? 'SCANNING' : isBull ? 'شراء • UP' : isBear ? 'بيع • DOWN' : 'انتظار • WAIT'
-      );
-      dirLbl.style.color = accent;
-      dirLbl.style.fontSize = '18px';
-      const confLbl = el('div', 'num', `${sig ? sig.confidencePercent : 0}%`);
-      confLbl.style.fontSize = '22px';
-      confLbl.style.fontWeight = '900';
-      coreCircle.append(symLbl, tfLbl, arrow, dirLbl, confLbl);
-      reactorStage.appendChild(coreCircle);
-
-      // 7 Orbital Glowing Filter Nodes positioned radially around central holographic circle
-      const filters = sig?.safetyFilters?.length
-        ? sig.safetyFilters
-        : Array.from({ length: 7 }, (_, i) => ({ id: i + 1, nameArabic: `فلتر ${i + 1}`, passed: false, detailArabic: 'جاري الفحص...' }));
-
-      filters.slice(0, 7).forEach((f, idx) => {
-        const angleRad = ((-90 + idx * (360 / 7)) * Math.PI) / 180;
-        const radiusPx = 144;
-        const leftPx = 170 + radiusPx * Math.cos(angleRad);
-        const topPx = 170 + radiusPx * Math.sin(angleRad);
-        const node = el('button', `orbital-filter-node ${f.passed ? '' : 'fail'} ${state.selectedHoloFilterId === f.id ? 'selected' : ''}`);
-        node.style.left = `${leftPx.toFixed(1)}px`;
-        node.style.top = `${topPx.toFixed(1)}px`;
-        node.title = `${f.nameArabic}: ${f.detailArabic}`;
-        node.append(el('span', '', f.passed ? '✓' : '✕'), el('span', '', `F${f.id}`));
-        node.onclick = () => {
-          state.selectedHoloFilterId = f.id;
-          actions.speakBeastText(`فلتر ${f.id}: ${f.nameArabic}، ${f.passed ? 'ناجح' : 'تحذير'}. ${f.detailArabic}`);
-          renderHolographicDesk(container, state, actions);
-        };
-        reactorStage.appendChild(node);
-      });
-
-      reactorCard.appendChild(reactorStage);
-
-      if (state.selectedHoloFilterId) {
-        const activeNode = filters.find((x) => x.id === state.selectedHoloFilterId);
-        if (activeNode) {
-          const fInfo = el('div', `card ${activeNode.passed ? 'bullish' : 'bearish'}`);
-          fInfo.style.padding = '10px 12px';
-          fInfo.style.marginBottom = '10px';
-          fInfo.append(
-            el('strong', '', `F${activeNode.id} • ${activeNode.nameArabic}`),
-            el('div', 'muted', activeNode.detailArabic)
-          );
-          reactorCard.appendChild(fInfo);
-        }
-      }
-
-      if (sig) {
-        const metrics = el('div', 'grid-3');
-        [
-          ['سعر الدخول', formatP(sig.entryPrice, dec), 'var(--teal)'],
-          ['وقف الخسارة', formatP(sig.stopLoss, dec), 'var(--bear)'],
-          ['الهدف', formatP(sig.takeProfit, dec), 'var(--bull)']
-        ].forEach(([l, v, col]) => {
-          const mb = el('div', 'metric-box');
-          mb.appendChild(el('div', 'metric-label', l));
-          const mv = el('div', 'metric-value num', v);
-          mv.style.color = col;
-          mb.appendChild(mv);
-          metrics.appendChild(mb);
-        });
-        reactorCard.appendChild(metrics);
-
-        const actRow = el('div', 'grid-2');
-        actRow.style.marginTop = '10px';
-        const speakBtn = el('button', 'btn-primary', '🔊 قراءة التحليل بالصوت');
-        speakBtn.onclick = () => actions.speakCurrentSignal();
-        const simBtn = el('button', 'btn-gold', '⚡ محاكاة صفقة');
-        simBtn.onclick = () => actions.openSimulatedTrade();
-        actRow.append(speakBtn, simBtn);
-        reactorCard.appendChild(actRow);
-      }
-
-      window.SamerCharts.startRadialGaugeWithRadar(coreCanvas, {
-        progressPct: sig?.confidencePercent ?? 0,
-        accentColor: accent,
-        whaleDetected: Boolean(sig?.indicators?.whaleDetected),
-        outerGlow: true
-      });
-    }
-
-    // Inline MT5 Price Sync ("مزامنة السعر") right next to the signal
-    if (sig) {
-      const syncRow = el('div', 'row-between');
-      syncRow.style.marginTop = '10px';
-      syncRow.style.gap = '8px';
-      const mt5Inp = el('input', 'input-field num');
-      mt5Inp.dataset.mt5Input = 'true';
-      mt5Inp.style.flex = '1';
-      mt5Inp.placeholder = `سعر MT5 (مثال: ${formatP(sig.currentPrice, dec)})`;
-      mt5Inp.value = state.mt5PriceInput || '';
-      mt5Inp.oninput = (e) => actions.setMt5PriceInput(e.target.value);
-      const syncBtn = el('button', isBlocked ? 'btn-danger' : 'btn-primary', 'مزامنة السعر');
-      syncBtn.onclick = () => actions.syncMt5();
-      syncRow.append(mt5Inp, syncBtn);
-      reactorCard.appendChild(syncRow);
-    }
-
-    stack.appendChild(reactorCard);
-
-    // 4. Floating Holographic Chart + Deep Market Power Sub-Screens
-    if (sig && state.candles?.length) {
-      const chartCard = el('div', 'card glow holo-float-panel');
-      const cHdr = el('div', 'row-between');
-      cHdr.appendChild(el('div', 'hud-tag', `HOLOGRAPHIC PROJECTION • ${sig.instrument.symbol}`));
-      cHdr.appendChild(el('span', 'badge teal num', formatP(sig.currentPrice, dec)));
-      chartCard.appendChild(cHdr);
-
-      const cCanvas = el('canvas');
-      cCanvas.style.width = '100%';
-      cCanvas.style.height = '220px';
-      cCanvas.style.marginTop = '8px';
-      cCanvas.style.borderRadius = '12px';
-      const cTip = el('div', 'muted', '');
-      chartCard.append(cCanvas, cTip);
-      stack.appendChild(chartCard);
-      window.SamerCharts.drawCandlestickChart(cCanvas, state.candles, sig, cTip, {
-        darkPoolZones: state.darkPoolZones,
-        eagleEyeEnabled: state.eagleEyeEnabled
-      });
-    }
-
-    if (state.smartMoneyPulse || state.multiDimPrediction || state.kineticMemoryMatch) {
-      const dpCard = el('div', 'card glow holo-float-panel');
-      dpCard.appendChild(el('div', 'hud-tag', 'DEEP MARKET POWER • نبض الحيتان والتنبؤ'));
-      const dpGrid = el('div', 'grid-2');
-      dpGrid.style.marginTop = '10px';
-
-      if (state.smartMoneyPulse) {
-        const pBox = el('div', 'metric-box');
-        const pCanvas = el('canvas');
-        pCanvas.style.width = '180px';
-        pCanvas.style.height = '100px';
-        pBox.appendChild(pCanvas);
-        pBox.appendChild(el('div', 'num', `${state.smartMoneyPulse.pulseScore}/100 • ${state.smartMoneyPulse.labelArabic}`));
-        dpGrid.appendChild(pBox);
-        setTimeout(() => window.SamerCharts.drawPulseMeterCanvas(pCanvas, state.smartMoneyPulse.pulseScore), 0);
-      }
-
-      const infoBox = el('div', 'metric-box');
-      infoBox.style.textAlign = 'right';
-      if (state.multiDimPrediction) {
-        infoBox.appendChild(el('div', '', `⏱️ الزمن المتوقع: ${state.multiDimPrediction.etaDisplayArabic}`));
-        infoBox.appendChild(el('div', '', `🔄 احتمال التصحيح: ${state.multiDimPrediction.pullbackProbabilityPercent}%`));
-      }
-      if (state.kineticMemoryMatch) {
-        const km = el('div', 'muted', `🧠 ${state.kineticMemoryMatch.summaryMessageArabic}`);
-        km.style.color = 'var(--gold)';
-        km.style.marginTop = '6px';
-        infoBox.appendChild(km);
-      }
-      dpGrid.appendChild(infoBox);
-      dpCard.appendChild(dpGrid);
-      stack.appendChild(dpCard);
-    }
-
-    // 5. Quick Command Modules Dock
-    const modCard = el('div', 'card');
-    modCard.appendChild(el('div', 'hud-tag', 'COMMAND MODULES • وحدات النظام'));
-    const mGrid = el('div', 'grid-4');
-    mGrid.style.marginTop = '8px';
-    [
-      ['throne_room', '👑 قاعة العرش'],
-      ['ai_command_center', '🧠 المساعد بيست'],
-      ['scifi_hub', '🚀 غرفة المستقبل'],
-      ['settings', '⚙️ الإعدادات']
-    ].forEach(([r, lbl]) => {
-      const b = el('button', 'btn-outline', lbl);
-      b.onclick = () => actions.navigate(r);
-      mGrid.appendChild(b);
-    });
-    modCard.appendChild(mGrid);
-    stack.appendChild(modCard);
-
-    container.appendChild(stack);
   }
 
   function renderThroneRoom(container, state, actions) {
@@ -528,14 +199,21 @@ window.SamerScreensSciFi = (function () {
     overlay.appendChild(el('div', 'throne-logo', 'BEAST ANALYZER'));
     overlay.appendChild(el('div', 'muted', 'قاعة العرش • القيادة الملكية للأسواق'));
     if (state.signal) {
-      const sigCol = state.signal.direction === 'BULLISH' ? 'bull' : state.signal.direction === 'BEARISH' ? 'bear' : 'amber';
-      const sigPill = el(
-        'span',
-        `badge ${sigCol} num`,
-        `${state.signal.instrument.symbol} • ${formatP(state.signal.currentPrice, state.signal.instrument.decimals)} • ${state.signal.directionArabicTitle} (${state.signal.confidencePercent}%)`
-      );
-      sigPill.style.marginTop = '8px';
-      overlay.appendChild(sigPill);
+      const blocked = Boolean(state.signal.isBlockedByGatekeepers || state.signal.gatekeeperStatus === 'BLOCKED');
+      if (blocked) {
+        const sigPill = el('span', 'badge bear', `⏸️ الفلاتر غير مكتملة (${state.signal.safetyPassedCount ?? 0}/5)`);
+        sigPill.style.marginTop = '8px';
+        overlay.appendChild(sigPill);
+      } else {
+        const sigCol = state.signal.direction === 'BULLISH' ? 'bull' : state.signal.direction === 'BEARISH' ? 'bear' : 'amber';
+        const sigPill = el(
+          'span',
+          `badge ${sigCol} num`,
+          `${state.signal.instrument.symbol} • ${formatP(state.signal.currentPrice, state.signal.instrument.decimals)} • ${state.signal.directionArabicTitle} (${state.signal.confidencePercent}%)`
+        );
+        sigPill.style.marginTop = '8px';
+        overlay.appendChild(sigPill);
+      }
     }
     tWrap.append(tCanvas, overlay);
     throneCard.appendChild(tWrap);
@@ -616,8 +294,8 @@ window.SamerScreensSciFi = (function () {
     wisdomCard.appendChild(wStats);
     stack.appendChild(wisdomCard);
 
-    // 4B. Deep Market Power Summary Strip (Pulse Meter, Multi-Dim ETA & Pullback %, Kinetic Memory)
-    if (state.smartMoneyPulse || state.multiDimPrediction || state.kineticMemoryMatch) {
+    // 4B. Deep Market Power Summary Strip (only when Gatekeepers pass)
+    if (!state.signal?.isBlockedByGatekeepers && (state.smartMoneyPulse || state.multiDimPrediction || state.kineticMemoryMatch)) {
       const dpCard = el('div', 'card glow');
       dpCard.style.cursor = 'pointer';
       dpCard.onclick = () => actions.navigate('signal_engine');
@@ -646,23 +324,27 @@ window.SamerScreensSciFi = (function () {
       stack.appendChild(dpCard);
     }
 
-    // 5. Preserved 7 Safety Filters Royal Shield Readout
+    // 5. The 5 Core Filters Royal Shield Readout
     const fCard = el('div', 'card');
     const fHdr = el('div', 'row-between');
-    fHdr.appendChild(el('div', 'section-title', '🛡️ درع الفلاتر السبعة الذهبية'));
+    fHdr.appendChild(el('div', 'section-title', '🛡️ درع الفلاتر الخمسة الأساسية (24/7)'));
     if (state.signal) {
-      fHdr.appendChild(el('span', `badge ${state.signal.safetyPassedCount >= 5 ? 'bull' : 'amber'} num`, `${state.signal.safetyPassedCount}/7 ناجح`));
+      const passed = state.signal.safetyPassedCount ?? 0;
+      const blocked = Boolean(state.signal.isBlockedByGatekeepers || passed <= 2);
+      const isWarnOrMed = !blocked && passed < 5;
+      const badgeCls = blocked ? 'bear' : isWarnOrMed ? 'amber' : 'bull';
+      fHdr.appendChild(el('span', `badge ${badgeCls} num`, `${passed}/5 ناجح`));
     }
     fCard.appendChild(fHdr);
     if (state.signal?.safetyFilters?.length) {
       state.signal.safetyFilters.forEach((f) => {
         const row = el('div', 'filter-row');
         row.appendChild(el('strong', '', `${f.id}. ${f.nameArabic}`));
-        row.appendChild(el('span', `badge ${f.passed ? 'bull' : 'bear'}`, f.passed ? '✅' : '⚠️'));
+        row.appendChild(el('span', `badge ${f.passed ? 'bull' : 'bear'}`, f.passed ? '✅' : '❌'));
         fCard.appendChild(row);
       });
     } else {
-      fCard.appendChild(el('div', 'muted', 'جاري فحص الفلاتر السبعة على السوق المباشر...'));
+      fCard.appendChild(el('div', 'muted', 'جاري فحص الفلاتر الخمسة على السوق المباشر...'));
     }
     stack.appendChild(fCard);
 
@@ -746,7 +428,10 @@ window.SamerScreensSciFi = (function () {
 
     const tiles = state.sciFi.heatmapTiles || [];
     if (!tiles.length) {
-      container.appendChild(el('div', 'card', '📡 جاري مسح الأزواج الحية وبناء خريطة الحرارة...'));
+      const emptyCard = el('div', 'card bearish');
+      emptyCard.appendChild(el('div', 'section-title', '⏸️ الفلاتر غير مكتملة'));
+      emptyCard.appendChild(el('div', 'muted', 'لا توجد أزواج مجتازة حالياً (يلزم 3/5 فلاتر على الأقل • مفتوح في العطلة 24/7).'));
+      container.appendChild(emptyCard);
       return;
     }
 
@@ -766,7 +451,16 @@ window.SamerScreensSciFi = (function () {
       priceEl.style.fontWeight = '900';
       priceEl.style.margin = '8px 0';
       const lblEl = el('span', 'badge', `${t.signalLabelArabic} (${t.strengthScore})`);
-      tileEl.append(top, priceEl, lblEl);
+      const cnt = t.gatekeeperPassedCount || 5;
+      const gateText =
+        t.gatekeeperStatus === 'WARNING' || cnt === 4
+          ? `⚠️ تنبيه (${cnt}/5)`
+          : t.isMediumRisk || cnt === 3
+          ? `⚠️ مخاطرة متوسطة (${cnt}/5)`
+          : `✅ فلاتر ${cnt}/5`;
+      const gateEl = el('div', `badge ${t.isMediumRisk || cnt < 5 ? 'amber' : 'bull'} num`, gateText);
+      gateEl.style.marginTop = '6px';
+      tileEl.append(top, priceEl, lblEl, gateEl);
       grid.appendChild(tileEl);
     });
     container.appendChild(grid);
@@ -1082,26 +776,105 @@ window.SamerScreensSciFi = (function () {
   function renderOracle(container, state, actions) {
     container.replaceChildren();
     const sc = state.oracleScenario;
-    container.appendChild(buildSubHeader('🔮 البصيرة (The Oracle)', 'احتمالية المسار الصاعد والهابط الحية', () => actions.navigate('scifi_hub')));
+    container.appendChild(buildSubHeader('🔮 البصيرة (The Oracle)', 'خريطة حرارة الاحتمالات للسيناريوهات الثلاثة (صعود • تذبذب • هبوط)', () => actions.navigate('scifi_hub')));
     if (!sc) {
-      container.appendChild(el('div', 'card', 'قم بتوليد إشارة أولاً لعرض مسارات البصيرة.'));
+      container.appendChild(el('div', 'card', 'قم بتوليد إشارة أولاً لعرض خريطة احتمالات البصيرة.'));
       return;
     }
 
+    const choppyPct = Number(sc.choppyProbabilityPercent ?? 12);
+    const choppyLow = sc.choppyLowPrice ?? sc.currentPrice;
+    const choppyHigh = sc.choppyHighPrice ?? sc.currentPrice;
+
     const card = el('div', 'card glow');
-    card.appendChild(el('div', 'section-title', `مسارات الاحتمال المستقبلية — ${sc.symbol}`));
+    const hdr = el('div', 'row-between');
+    hdr.appendChild(el('div', 'section-title', `خريطة حرارة السيناريوهات — ${sc.symbol}`));
+    hdr.appendChild(el('span', 'badge teal num', `${sc.upProbabilityPercent}% UP • ${sc.downProbabilityPercent}% DOWN • ${choppyPct}% CHOPPY`));
+    card.appendChild(hdr);
+
+    // 3-Scenario Distribution Bar
+    const bar = el('div');
+    bar.style.display = 'flex';
+    bar.style.height = '22px';
+    bar.style.borderRadius = '11px';
+    bar.style.overflow = 'hidden';
+    bar.style.margin = '10px 0';
+    [
+      { pct: sc.upProbabilityPercent, bg: '#22F5A8', fg: '#070C12' },
+      { pct: choppyPct, bg: '#FFC145', fg: '#070C12' },
+      { pct: sc.downProbabilityPercent, bg: '#FF596B', fg: '#FFFFFF' }
+    ].forEach((seg) => {
+      const s = el('div', 'num', `${seg.pct}%`);
+      s.style.flex = String(Math.max(5, seg.pct));
+      s.style.background = seg.bg;
+      s.style.color = seg.fg;
+      s.style.fontSize = '11px';
+      s.style.fontWeight = '900';
+      s.style.display = 'flex';
+      s.style.alignItems = 'center';
+      s.style.justifyContent = 'center';
+      bar.appendChild(s);
+    });
+    card.appendChild(bar);
+
+    // 3x3 Thermal Probability Heatmap Matrix
+    const matrix = el('div');
+    matrix.style.background = '#070C12';
+    matrix.style.borderRadius = '12px';
+    matrix.style.padding = '10px';
+    matrix.style.marginBottom = '10px';
+    matrix.style.display = 'grid';
+    matrix.style.gridTemplateColumns = '1.35fr 1fr 1fr 1fr';
+    matrix.style.gap = '6px';
+    ['السيناريو', 'قريب', 'متوسط', 'اختراق'].forEach((h) => {
+      const cell = el('div', 'muted', h);
+      cell.style.fontSize = '11px';
+      cell.style.textAlign = 'center';
+      matrix.appendChild(cell);
+    });
+    [
+      { name: 'صعود قوي UP', base: sc.upProbabilityPercent, rgb: '34, 245, 168', hex: '#22F5A8' },
+      { name: 'تذبذب CHOPPY', base: choppyPct, rgb: '255, 193, 69', hex: '#FFC145' },
+      { name: 'هبوط قوي DOWN', base: sc.downProbabilityPercent, rgb: '255, 89, 107', hex: '#FF596B' }
+    ].forEach((row) => {
+      const lbl = el('div', '', row.name);
+      lbl.style.color = row.hex;
+      lbl.style.fontWeight = '700';
+      lbl.style.fontSize = '12px';
+      lbl.style.alignSelf = 'center';
+      matrix.appendChild(lbl);
+      [0.85, 1.0, 1.12].forEach((m) => {
+        const val = Math.max(4, Math.min(96, Math.round(row.base * m)));
+        const alpha = Math.max(0.16, Math.min(0.84, 0.16 + (val / 100) * 0.68));
+        const cell = el('div', 'num', `${val}%`);
+        cell.style.background = `rgba(${row.rgb}, ${alpha.toFixed(2)})`;
+        cell.style.border = `1px solid rgba(${row.rgb}, 0.55)`;
+        cell.style.borderRadius = '8px';
+        cell.style.padding = '6px 4px';
+        cell.style.textAlign = 'center';
+        cell.style.fontWeight = '900';
+        cell.style.fontSize = '12px';
+        cell.style.color = alpha > 0.55 ? '#070C12' : '#E8F0F8';
+        matrix.appendChild(cell);
+      });
+    });
+    card.appendChild(matrix);
+
     const canvas = el('canvas');
     canvas.style.width = '100%';
     canvas.style.height = '220px';
     canvas.style.margin = '10px 0';
     canvas.style.borderRadius = '12px';
     card.appendChild(canvas);
-    const grid = el('div', 'grid-2');
+
+    const grid = el('div', 'grid-3');
     const upBox = el('div', 'card bullish');
-    upBox.append(el('strong', '', `مسار الصعود: ${sc.upProbabilityPercent}%`), el('div', 'num', `الهدف: ${formatP(sc.upTargetPrice, sc.decimals)}`));
+    upBox.append(el('strong', '', `صعود قوي UP: ${sc.upProbabilityPercent}%`), el('div', 'num', `الهدف: ${formatP(sc.upTargetPrice, sc.decimals)}`));
+    const choppyBox = el('div', 'card amber');
+    choppyBox.append(el('strong', '', `تذبذب CHOPPY: ${choppyPct}%`), el('div', 'num', `${formatP(choppyLow, sc.decimals)} - ${formatP(choppyHigh, sc.decimals)}`));
     const dnBox = el('div', 'card bearish');
-    dnBox.append(el('strong', '', `مسار الهبوط: ${sc.downProbabilityPercent}%`), el('div', 'num', `الهدف: ${formatP(sc.downTargetPrice, sc.decimals)}`));
-    grid.append(upBox, dnBox);
+    dnBox.append(el('strong', '', `هبوط قوي DOWN: ${sc.downProbabilityPercent}%`), el('div', 'num', `الهدف: ${formatP(sc.downTargetPrice, sc.decimals)}`));
+    grid.append(upBox, choppyBox, dnBox);
     card.append(grid, el('p', '', sc.summaryArabic));
     container.appendChild(card);
     window.SamerCharts.drawOracleCanvas(canvas, sc);
@@ -1134,7 +907,6 @@ window.SamerScreensSciFi = (function () {
   }
 
   return {
-    renderHolographicDesk,
     renderThroneRoom,
     renderSciFiHub,
     renderWhaleMap3D,

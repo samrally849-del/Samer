@@ -34,6 +34,12 @@ class TelegramRepository(
         signal: SignalResult,
         recommendedLotSize: Double
     ): Result<String> {
+        if (signal.isBlockedByGatekeepers) {
+            return Result.failure(
+                IllegalStateException("⏸️ الفلاتر غير مكتملة (${signal.safetyPassedCount}/5) — تم إيقاف إرسال تيليجرام.")
+            )
+        }
+
         val cleanToken = botToken.trim()
         val cleanChatId = chatId.trim()
         if (cleanToken.isEmpty() || cleanChatId.isEmpty()) {
@@ -62,6 +68,19 @@ class TelegramRepository(
             append(signal.invalidationArabic)
         }
 
+        return sendRawMessage(cleanToken, cleanChatId, message)
+    }
+
+    suspend fun sendBotNotification(
+        botToken: String,
+        chatId: String,
+        message: String
+    ): Result<String> {
+        val cleanToken = botToken.trim()
+        val cleanChatId = chatId.trim()
+        if (cleanToken.isEmpty() || cleanChatId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Telegram Bot Token أو Chat ID غير مضبوط."))
+        }
         return sendRawMessage(cleanToken, cleanChatId, message)
     }
 

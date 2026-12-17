@@ -39,6 +39,8 @@ const {
   findKineticMemoryMatch,
   calculateSmartMoneyPulse
 } = require('./server/sciFiEngine');
+const { createBotDatabase } = require('./server/botDatabase');
+const { createMultiAgentBotManager } = require('./server/multiAgentBot');
 
 function loadEnvFile(envPath) {
   try {
@@ -133,8 +135,11 @@ function serveStaticAsset(res, reqPathname) {
   res.end(data);
 }
 
-function createAppServer() {
-  return http.createServer(async (req, res) => {
+function createAppServer(options = {}) {
+  const botDb = createBotDatabase(options.dbPath);
+  const botManager = createMultiAgentBotManager(botDb);
+
+  const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = reqUrl.pathname;
 
@@ -268,6 +273,16 @@ function createAppServer() {
         const body = await readJsonBody(req, 512 * 1024);
         const sig = body.signal;
         if (!sig) throw new Error('لا توجد إشارة لإرسالها.');
+        const passedFiltersCount = Array.isArray(sig.safetyFilters)
+          ? sig.safetyFilters.filter((f) => f.passed).length
+          : sig.safetyPassedCount;
+        if (
+          sig.isBlockedByGatekeepers ||
+          sig.gatekeeperStatus === 'BLOCKED' ||
+          (typeof passedFiltersCount === 'number' && passedFiltersCount <= 2)
+        ) {
+          throw new Error('⏸️ الفلاتر غير مكتملة (يلزم 3/5 على الأقل)');
+        }
         const dec = sig.instrument?.decimals ?? 2;
         const dirEmoji =
           sig.direction === 'BULLISH'
@@ -325,6 +340,158 @@ function createAppServer() {
         return sendJson(res, 200, { ok: true, ...data });
       }
 
+      if (pathname === '/api/tts/speak' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const text = String(body.text || '').trim();
+        const apiKey = String(body.apiKey || '').trim();
+        const provider = String(body.provider || 'AUTO').toUpperCase();
+        const locale = body.locale === 'ar-EG' ? 'ar-EG' : 'ar-SA';
+        if (!text) throw new Error('النص فارغ.');
+        if (!apiKey) throw new Error('لم يتم إدخال مفتاح TTS الخارجي.');
+
+        const resolved =
+          provider === 'GOOGLE_CLOUD' || (provider === 'AUTO' && apiKey.startsWith('AIza'))
+            ? 'GOOGLE_CLOUD'
+            : 'ELEVENLABS';
+
+        if (resolved === 'GOOGLE_CLOUD') {
+          const resp = await fetch(
+            `https://texttospeech.googleapis.com/v1/text:synthesize?key=${encodeURIComponent(apiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                input: { text },
+                voice: { languageCode: 'ar-XA', name: 'ar-XA-Wavenet-B', ssmlGender: 'MALE' },
+                audioConfig: { audioEncoding: 'MP3', speakingRate: 0.9, pitch: 0.0 }
+              })
+            }
+          );
+          const json = await resp.json().catch(() => ({}));
+          if (!resp.ok || !json.audioContent) {
+            throw new Error(json?.error?.message || `Google TTS HTTP ${resp.status}`);
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            providerUsed: `Google Cloud WaveNet (${locale})`,
+            mimeType: 'audio/mpeg',
+            audioBase64: json.audioContent
+          });
+        } else {
+          const voiceId = 'onwK4e9ZLuTAKqWW03F9';
+          const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+            method: 'POST',
+            headers: {
+              'xi-api-key': apiKey,
+              'Content-Type': 'application/json',
+              Accept: 'audio/mpeg'
+            },
+            body: JSON.stringify({
+              text,
+              model_id: 'eleven_multilingual_v2',
+              language_code: 'ar',
+              voice_settings: {
+                stability: 0.55,
+                similarity_boost: 0.8,
+                style: 0.35,
+                use_speaker_boost: true
+              }
+            })
+          });
+          if (!resp.ok) {
+            const errTxt = await resp.text().catch(() => '');
+            throw new Error(`ElevenLabs HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`);
+          }
+          const buf = Buffer.from(await resp.arrayBuffer());
+          return sendJson(res, 200, {
+            ok: true,
+            providerUsed: 'ElevenLabs Multilingual v2',
+            mimeType: 'audio/mpeg',
+            audioBase64: buf.toString('base64')
+          });
+        }
+      }
+
+      if (pathname === '/api/bot/state' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/settings' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const saved = botDb.saveBotSettings(body);
+        return sendJson(res, 200, { ok: true, settings: saved, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/verify' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (body && (body.derivAppId !== undefined || body.derivApiToken !== undefined)) {
+          botDb.saveBotSettings(body);
+        }
+        const accountInfo = await botManager.verifyAccount();
+        return sendJson(res, 200, { ok: true, accountInfo, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/start' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const target = String(body.agent || 'BOTH').toUpperCase();
+        botManager.startAgent(target);
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/stop' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const target = String(body.agent || 'BOTH').toUpperCase();
+        botManager.stopAgent(target);
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/autonomous' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const enabled = Boolean(body.enabled);
+        const forceDemoFirst = body.forceDemoFirst !== false;
+        botManager.setAutonomousMode(enabled, forceDemoFirst);
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/autonomous/unlock' && req.method === 'POST') {
+        botManager.unlockDailyLossGuard();
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/lessons' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, lessons: botDb.listLessons(30) });
+      }
+
+      if (pathname === '/api/bot/lessons/clear' && req.method === 'POST') {
+        botDb.clearLessons();
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/ai/explain-level' && req.method === 'POST') {
+        const body = await readJsonBody(req, 512 * 1024);
+        const { parsePriceWhyQuery, explainPriceLevel } = require('./server/autonomousAgent');
+        const qPrice =
+          Number.isFinite(Number(body.price)) && Number(body.price) > 0
+            ? Number(body.price)
+            : parsePriceWhyQuery(body.query || '');
+        if (!qPrice) throw new Error('يرجى تحديد رقم المستوى السعري (مثال: لماذا 3800؟).');
+        const explanation = explainPriceLevel(qPrice, body.signal || null, body.darkPoolZones || []);
+        return sendJson(res, 200, { ok: true, price: qPrice, explanation });
+      }
+
+      if (pathname === '/api/bot/scan-once' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const target = String(body.agent || 'SCALPER').toUpperCase();
+        const resolved = target === 'SWING' ? 'SWING' : target === 'AUTONOMOUS' ? 'AUTONOMOUS' : 'SCALPER';
+        await botManager.runCycle(resolved);
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
+      if (pathname === '/api/bot/trades/clear' && req.method === 'POST') {
+        botDb.clearTrades();
+        return sendJson(res, 200, { ok: true, ...botManager.getSnapshot() });
+      }
+
       if (pathname.startsWith('/api/')) {
         return sendJson(res, 404, { ok: false, error: 'نقطة النهاية غير موجودة.' });
       }
@@ -341,6 +508,15 @@ function createAppServer() {
       });
     }
   });
+
+  server.on('close', () => {
+    try {
+      botManager.stopAgent('BOTH');
+      botDb.close();
+    } catch (_) {}
+  });
+
+  return server;
 }
 
 if (require.main === module) {

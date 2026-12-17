@@ -1,11 +1,53 @@
 package com.example.model
 
+import com.example.central.HiveMindReport
 import java.util.Locale
 
 enum class MarketDataProvider(val arabicLabel: String) {
     FREE_LIVE("البيانات المباشرة المجانية"),
     TWELVEDATA("TwelveData API"),
     DERIV("Deriv WebSocket API")
+}
+
+enum class ExternalTtsProvider(val arabicLabel: String) {
+    AUTO("تلقائي (Gemini + الجهاز)"),
+    GEMINI_TTS("Gemini 3.8 TTS"),
+    ELEVENLABS("ElevenLabs"),
+    GOOGLE_CLOUD("Google Cloud")
+}
+
+data class GeminiTtsVoice(
+    val id: String,
+    val arabicName: String,
+    val genderArabic: String,
+    val styleArabic: String
+) {
+    val displayTitleArabic: String
+        get() = "$id ($arabicName) • $genderArabic — $styleArabic"
+}
+
+object GeminiVoiceCatalog {
+    const val DEFAULT_VOICE_ID = "Charon"
+
+    val voices: List<GeminiTtsVoice> = listOf(
+        GeminiTtsVoice("Charon", "كارون", "رجولي", "رصين ومعلوماتي (القائد)"),
+        GeminiTtsVoice("Puck", "باك", "رجولي", "حيوي ومتفائل"),
+        GeminiTtsVoice("Kore", "كور", "أنثوي", "حازم وواضح"),
+        GeminiTtsVoice("Orus", "أوروس", "رجولي", "قيادي وقوي"),
+        GeminiTtsVoice("Fenrir", "فنرير", "رجولي", "حماسي ومؤثر"),
+        GeminiTtsVoice("Achird", "أشيرد", "رجولي", "ودود وطبيعي"),
+        GeminiTtsVoice("Alnilam", "النيلام", "رجولي", "جاد ومتزن"),
+        GeminiTtsVoice("Iapetus", "يابيتوس", "رجولي", "صافي ونقي"),
+        GeminiTtsVoice("Aoede", "أويدي", "أنثوي", "سلس وخفيف"),
+        GeminiTtsVoice("Zephyr", "زيفير", "أنثوي", "مشرق وحيوي"),
+        GeminiTtsVoice("Sulafat", "سلافات", "أنثوي", "دافئ وهادئ"),
+        GeminiTtsVoice("Gacrux", "جاكروكس", "أنثوي", "ناضج ومتزن")
+    )
+
+    fun findById(id: String?): GeminiTtsVoice {
+        val clean = id?.trim().orEmpty()
+        return voices.firstOrNull { it.id.equals(clean, ignoreCase = true) } ?: voices.first()
+    }
 }
 
 enum class InstrumentCategory(val arabicLabel: String) {
@@ -161,7 +203,9 @@ data class IndicatorSnapshot(
     val pivots: PivotLevels,
     val ema20Series: List<Double>,
     val ema50Series: List<Double>,
-    val whaleDetected: Boolean = false
+    val whaleDetected: Boolean = false,
+    val ema50M15: Double = ema50,
+    val isM15Ema50Aligned: Boolean = false
 )
 
 enum class MarketSentimentLevel(val messageArabic: String) {
@@ -187,7 +231,72 @@ data class SimulatedTrade(
     val takeProfit: Double,
     val lotSize: Double,
     val pnlUsd: Double,
-    val status: SimulatedTradeStatus
+    val status: SimulatedTradeStatus,
+    val progressToTargetPercent: Int = 0,
+    val promptedHalfClose: Boolean = false,
+    val halfClosed: Boolean = false,
+    val closedAt80Auto: Boolean = false,
+    val realizedPartialPnlUsd: Double = 0.0
+)
+
+enum class GatekeeperStatus(val arabicLabel: String) {
+    CLEAN_PASS("إشارة نظيفة • مكتملة الفلاتر"),
+    WARNING("⚠️ تنبيه فلاتر"),
+    MEDIUM_RISK("⚠️ مخاطرة متوسطة (Medium Risk)"),
+    BLOCKED("⏸️ الفلاتر غير مكتملة")
+}
+
+data class ConfidenceBoosterBreakdown(
+    val baseIndicatorConfidence: Int = 50,
+    val institutionalLiquidityDelta: Int = 0,
+    val institutionalLiquidityDetected: Boolean = false,
+    val institutionalLiquidityDetailArabic: String = "لا يوجد سحب سيولة + بلوك أوامر مؤكد",
+    val timeframeAlignmentDelta: Int = 0,
+    val timeframeAlignmentLabelArabic: String = "توافق الفريمات غير مكتمل",
+    val alignedTimeframesCount: Int = 0,
+    val momentumDelta: Int = 0,
+    val momentumConfirmed: Boolean = false,
+    val momentumDetailArabic: String = "زخم 3 شموع غير مؤكد",
+    val marketPulseDelta: Int = 0,
+    val marketPulseLabelArabic: String = "نبض السوق معتدل",
+    val weightedFilterAdjustmentDelta: Int = 0,
+    val finalConfidencePercent: Int = 50
+) {
+    val netBoosterDelta: Int
+        get() = institutionalLiquidityDelta + timeframeAlignmentDelta + momentumDelta + marketPulseDelta
+}
+
+enum class CandlePressure(val arabicLabel: String) {
+    BUYING_PRESSURE("ضغط شرائي قوي (صاعد)"),
+    SELLING_PRESSURE("ضغط بيعي قوي (هابط)"),
+    BALANCED("توازن سعري (محايد)")
+}
+
+enum class CandleTimeMomentum(val arabicLabel: String) {
+    STRONG_MOMENTUM("زخم قوي وسريع"),
+    MODERATE("زخم معتدل"),
+    WEAK_MOMENTUM("زخم ضعيف"),
+    INDECISION("تردد وحيرة (Indecision)")
+}
+
+data class InsideCandleAnalysis(
+    val bodyPercent: Double = 0.0,
+    val upperWickPercent: Double = 0.0,
+    val lowerWickPercent: Double = 0.0,
+    val pressure: CandlePressure = CandlePressure.BALANCED,
+    val currentVolume: Double = 0.0,
+    val average20Volume: Double = 0.0,
+    val volumeRatio: Double = 1.0,
+    val isWhaleActivity: Boolean = false,
+    val elapsedSeconds: Double = 0.0,
+    val timeframeSeconds: Int = 3600,
+    val timeRatio: Double = 0.5,
+    val timeMomentum: CandleTimeMomentum = CandleTimeMomentum.MODERATE,
+    val nextCandlePrediction: SignalDirection = SignalDirection.NEUTRAL,
+    val predictionHeadlineArabic: String = "تريث — لا يوجد ترجيح حاسم للشمعة القادمة",
+    val candleScore: Int = 0,
+    val passesCandleControlGate: Boolean = false,
+    val summaryArabic: String = "جاري تشريح الشمعة من الداخل..."
 )
 
 data class SignalResult(
@@ -215,8 +324,16 @@ data class SignalResult(
     val isMt5Synced: Boolean = false,
     val safetyFilters: List<SafetyFilterResult> = emptyList(),
     val safetyPassedCount: Int = 0,
-    val indicators: IndicatorSnapshot
-)
+    val gatekeeperStatus: GatekeeperStatus = GatekeeperStatus.BLOCKED,
+    val isWeekendClosed: Boolean = false,
+    val indicators: IndicatorSnapshot,
+    val confidenceBreakdown: ConfidenceBoosterBreakdown = ConfidenceBoosterBreakdown(),
+    val insideCandle: InsideCandleAnalysis? = null,
+    val hiveMind: HiveMindReport? = null
+) {
+    val isBlockedByGatekeepers: Boolean
+        get() = gatekeeperStatus == GatekeeperStatus.BLOCKED
+}
 
 data class ChartAnalysisReport(
     val direction: SignalDirection,

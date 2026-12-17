@@ -572,9 +572,24 @@ window.SamerCharts = (function () {
     ctx.fillRect(0, 0, w, h);
 
     const midY = h * 0.5;
-    const splitX = w * 0.34;
+    const splitX = w * 0.30;
     const upY = h * 0.14;
     const downY = h * 0.86;
+    const choppyPct = Number(scenario.choppyProbabilityPercent ?? 12);
+
+    // Choppy consolidation corridor band
+    const bandHalf = h * 0.11;
+    ctx.fillStyle = 'rgba(255, 193, 69, 0.13)';
+    ctx.fillRect(splitX, midY - bandHalf, w - splitX, bandHalf * 2);
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(splitX, midY);
+    ctx.lineTo(w - 16, midY);
+    ctx.strokeStyle = 'rgba(255, 193, 69, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
 
     ctx.beginPath();
     ctx.moveTo(12, midY + 12);
@@ -612,9 +627,11 @@ window.SamerCharts = (function () {
 
     ctx.font = 'bold 12px monospace';
     ctx.fillStyle = '#22F5A8';
-    ctx.fillText(`▲ ${scenario.upProbabilityPercent}% -> ${Number(scenario.upTargetPrice).toFixed(scenario.decimals)}`, splitX + 14, upY + 14);
+    ctx.fillText(`▲ ${scenario.upProbabilityPercent}% UP -> ${Number(scenario.upTargetPrice).toFixed(scenario.decimals)}`, splitX + 14, upY + 14);
+    ctx.fillStyle = '#FFC145';
+    ctx.fillText(`〰 ${choppyPct}% CHOPPY`, splitX + 14, midY - 6);
     ctx.fillStyle = '#FF596B';
-    ctx.fillText(`▼ ${scenario.downProbabilityPercent}% -> ${Number(scenario.downTargetPrice).toFixed(scenario.decimals)}`, splitX + 14, downY - 8);
+    ctx.fillText(`▼ ${scenario.downProbabilityPercent}% DOWN -> ${Number(scenario.downTargetPrice).toFixed(scenario.decimals)}`, splitX + 14, downY - 8);
   }
 
   function drawDreamCurveCanvas(canvas, points) {

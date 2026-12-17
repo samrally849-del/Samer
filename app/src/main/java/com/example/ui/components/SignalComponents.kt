@@ -56,6 +56,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,11 +86,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.central.CentralDecision
+import com.example.central.CentralEngineSnapshot
+import com.example.central.HiveMindReport
+import com.example.central.HiveVote
 import com.example.domain.PRICE_MISMATCH_WARNING_ARABIC
 import com.example.domain.PriceAccuracyResult
 import com.example.domain.SciFiAnalyticsEngine
 import com.example.model.Candle
+import com.example.model.CandlePressure
+import com.example.model.ConfidenceBoosterBreakdown
 import com.example.model.DarkPoolLiquidityZone
+import com.example.model.GatekeeperStatus
+import com.example.model.InsideCandleAnalysis
 import com.example.model.SafetyFilterResult
 import com.example.model.SignalDirection
 import com.example.model.SignalQuality
@@ -111,6 +121,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.IndicatorDisplayMode
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -315,7 +326,48 @@ fun SignalHeroCard(
                         )
                     }
                 }
+            } else if (signal.isBlockedByGatekeepers) {
+                GatekeeperBlockedNoticeCard(
+                    isWeekendClosed = false,
+                    passedCount = signal.safetyPassedCount,
+                    totalCount = signal.safetyFilters.size.coerceAtLeast(5),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onGenerateSignal,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldTeal),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("generate_signal_cta")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = ObsidianBg,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "إعادة فحص الفلاتر (${signal.safetyFilters.size.coerceAtLeast(5)} فلاتر)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = ObsidianBg
+                    )
+                }
             } else {
+                if (signal.gatekeeperStatus == GatekeeperStatus.WARNING ||
+                    signal.gatekeeperStatus == GatekeeperStatus.MEDIUM_RISK
+                ) {
+                    MediumRiskWarningBanner(
+                        passedCount = signal.safetyPassedCount,
+                        totalCount = signal.safetyFilters.size.coerceAtLeast(5),
+                        gatekeeperStatus = signal.gatekeeperStatus,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
+                }
             // 4K Crisp Precision Radial Gauge + Live 360° Radar behind Signal Circle
             Box(
                 modifier = Modifier.size(210.dp),
@@ -683,6 +735,7 @@ fun ExecutionDeskCard(
 ) {
     val decimals = signal.instrument.decimals
     val isPriceBlocked = priceAccuracyStatus?.isBlocked == true
+    val isGatekeeperBlocked = signal.isBlockedByGatekeepers
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -691,7 +744,7 @@ fun ExecutionDeskCard(
         border = BorderStroke(1.2.dp, BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!isPriceBlocked) {
+            if (!isPriceBlocked && !isGatekeeperBlocked) {
             // Execute Now Box ("🕒 نفذ الآن")
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -846,6 +899,12 @@ fun ExecutionDeskCard(
                     }
                 }
             }
+            } else if (isGatekeeperBlocked) {
+                GatekeeperBlockedNoticeCard(
+                    isWeekendClosed = false,
+                    passedCount = signal.safetyPassedCount,
+                    totalCount = signal.safetyFilters.size.coerceAtLeast(5)
+                )
             } else {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -948,36 +1007,38 @@ fun ExecutionDeskCard(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onSendToTelegram,
-                    enabled = !sendingTelegram,
-                    border = BorderStroke(1.2.dp, EmeraldTeal.copy(alpha = 0.7f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("send_telegram_signal_button")
-                ) {
-                    if (sendingTelegram) {
-                        CircularProgressIndicator(
-                            color = EmeraldTeal,
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = null,
-                            tint = EmeraldTeal,
-                            modifier = Modifier.size(16.dp)
+                if (!isGatekeeperBlocked) {
+                    OutlinedButton(
+                        onClick = onSendToTelegram,
+                        enabled = !sendingTelegram,
+                        border = BorderStroke(1.2.dp, EmeraldTeal.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("send_telegram_signal_button")
+                    ) {
+                        if (sendingTelegram) {
+                            CircularProgressIndicator(
+                                color = EmeraldTeal,
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = null,
+                                tint = EmeraldTeal,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "إرسال لتيليجرام",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = EmeraldTeal
                         )
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "إرسال لتيليجرام",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = EmeraldTeal
-                    )
                 }
             }
         }
@@ -1193,7 +1254,8 @@ fun MiniCandlestickChart(
     chartHeight: Dp = 230.dp,
     eagleEyeEnabled: Boolean? = null,
     darkPoolZones: List<DarkPoolLiquidityZone>? = null,
-    onToggleEagleEye: (() -> Unit)? = null
+    onToggleEagleEye: (() -> Unit)? = null,
+    indicatorDisplayMode: IndicatorDisplayMode = IndicatorDisplayMode.ALL
 ) {
     if (candles.isEmpty()) return
 
@@ -1269,8 +1331,15 @@ fun MiniCandlestickChart(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LegendDot("EMA20", EmeraldTeal)
-                    LegendDot("EMA50", GoldAccent)
+                    if (indicatorDisplayMode == IndicatorDisplayMode.RSI_ONLY) {
+                        LegendDot(
+                            label = "RSI(14): ${String.format(Locale.US, "%.1f", signal.indicators.rsi14)}",
+                            color = EmeraldTeal
+                        )
+                    } else {
+                        LegendDot("EMA20", EmeraldTeal)
+                        LegendDot("EMA50", GoldAccent)
+                    }
                 }
             }
 
@@ -1631,8 +1700,10 @@ fun MiniCandlestickChart(
                     )
                 }
 
-                drawEmaPath(ema50Tail, GoldAccent)
-                drawEmaPath(ema20Tail, EmeraldTeal)
+                if (indicatorDisplayMode == IndicatorDisplayMode.ALL) {
+                    drawEmaPath(ema50Tail, GoldAccent)
+                    drawEmaPath(ema20Tail, EmeraldTeal)
+                }
 
                 // Interactive Crosshair Overlay for inspected candle
                 val selIdx = inspectedIndex
@@ -1688,136 +1759,188 @@ private fun LegendDot(label: String, color: Color) {
 fun IndicatorsBreakdownCard(
     signal: SignalResult,
     recommendedLotSize: Double,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    indicatorDisplayMode: IndicatorDisplayMode = IndicatorDisplayMode.ALL,
+    onRestoreAllIndicators: (() -> Unit)? = null
 ) {
     val snap = signal.indicators
     val decimals = signal.instrument.decimals
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("indicators_breakdown_card"),
         shape = RoundedCornerShape(18.dp),
         color = CardDark,
         border = BorderStroke(1.2.dp, BorderSubtle)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = "المؤشرات الفنية ومستويات الارتكاز",
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val rsiColor = when {
-                    snap.rsi14 >= 70.0 -> BearishRed
-                    snap.rsi14 <= 30.0 -> BullishGreen
-                    snap.rsi14 >= 52.0 -> BullishGreen
-                    snap.rsi14 <= 48.0 -> BearishRed
-                    else -> NeutralAmber
-                }
-                IndicatorPill(
-                    title = "RSI (14)",
-                    value = String.format(Locale.US, "%.1f", snap.rsi14),
-                    subtitle = when {
-                        snap.rsi14 >= 70 -> "تشبع شرائي"
-                        snap.rsi14 <= 30 -> "تشبع بيعي"
-                        snap.rsi14 >= 50 -> "زخم صاعد"
-                        else -> "زخم هابط"
+                Text(
+                    text = if (indicatorDisplayMode == IndicatorDisplayMode.RSI_ONLY) {
+                        "المؤشر النشط: RSI (14) فقط"
+                    } else {
+                        "المؤشرات الفنية ومستويات الارتكاز"
                     },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+                if (indicatorDisplayMode == IndicatorDisplayMode.RSI_ONLY && onRestoreAllIndicators != null) {
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onRestoreAllIndicators() }
+                            .testTag("restore_all_indicators_button"),
+                        shape = RoundedCornerShape(50),
+                        color = ObsidianBg,
+                        border = BorderStroke(1.dp, EmeraldTeal.copy(alpha = 0.7f))
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "استعادة الكل",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = EmeraldTeal,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            val rsiColor = when {
+                snap.rsi14 >= 70.0 -> BearishRed
+                snap.rsi14 <= 30.0 -> BullishGreen
+                snap.rsi14 >= 52.0 -> BullishGreen
+                snap.rsi14 <= 48.0 -> BearishRed
+                else -> NeutralAmber
+            }
+            val rsiSubtitle = when {
+                snap.rsi14 >= 70 -> "تشبع شرائي"
+                snap.rsi14 <= 30 -> "تشبع بيعي"
+                snap.rsi14 >= 50 -> "زخم صاعد"
+                else -> "زخم هابط"
+            }
+
+            if (indicatorDisplayMode == IndicatorDisplayMode.RSI_ONLY) {
+                IndicatorPill(
+                    title = "RSI (14) — القوة النسبية",
+                    value = String.format(Locale.US, "%.1f", snap.rsi14),
+                    subtitle = "$rsiSubtitle • تم إخفاء بقية المؤشرات بأمر القائد",
                     accent = rsiColor,
-                    modifier = Modifier.weight(1f)
-                )
-
-                val macdColor = if (snap.macdHistogram >= 0) BullishGreen else BearishRed
-                IndicatorPill(
-                    title = "MACD",
-                    value = String.format(Locale.US, "%+.4f", snap.macdHistogram),
-                    subtitle = if (snap.macdLine >= snap.macdSignal) "تقاطع إيجابي" else "تقاطع سلبي",
-                    accent = macdColor,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val emaColor = if (snap.ema20 >= snap.ema50) BullishGreen else BearishRed
-                IndicatorPill(
-                    title = "EMA 20 / 50",
-                    value = formatPrice(snap.ema20, decimals),
-                    subtitle = if (snap.ema20 >= snap.ema50) "ترتيب صاعد" else "ترتيب هابط",
-                    accent = emaColor,
-                    modifier = Modifier.weight(1f)
-                )
-
-                IndicatorPill(
-                    title = "ADX (14) +DI/-DI",
-                    value = String.format(Locale.US, "%.1f", snap.adx14),
-                    subtitle = "+DI ${String.format(Locale.US, "%.0f", snap.plusDi)} / -DI ${String.format(Locale.US, "%.0f", snap.minusDi)}",
-                    accent = EmeraldTeal,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                IndicatorPill(
-                    title = "ATR (14) التقلب",
-                    value = formatPrice(snap.atr14, decimals),
-                    subtitle = "أساس وقف الخسارة",
-                    accent = EmeraldTeal,
-                    modifier = Modifier.weight(1f)
-                )
-
-                IndicatorPill(
-                    title = "حجم اللوت الذكي",
-                    value = String.format(Locale.US, "%.2f Lot", recommendedLotSize),
-                    subtitle = "حماية حسب رأس المال",
-                    accent = GoldAccent,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Pivot Support & Resistance Strip
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ObsidianBg,
-                border = BorderStroke(1.dp, BorderSubtle)
-            ) {
-                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .testTag("rsi_only_indicator_pill")
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("S1 دعم", style = MaterialTheme.typography.labelSmall, color = BullishGreen)
-                        Text(
-                            text = formatPrice(snap.pivots.s1, decimals),
-                            style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                            color = TextPrimary
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("PP ارتكاز", style = MaterialTheme.typography.labelSmall, color = EmeraldTeal)
-                        Text(
-                            text = formatPrice(snap.pivots.pivot, decimals),
-                            style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                            color = TextPrimary
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("R1 مقاومة", style = MaterialTheme.typography.labelSmall, color = BearishRed)
-                        Text(
-                            text = formatPrice(snap.pivots.r1, decimals),
-                            style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                            color = TextPrimary
-                        )
+                    IndicatorPill(
+                        title = "RSI (14)",
+                        value = String.format(Locale.US, "%.1f", snap.rsi14),
+                        subtitle = rsiSubtitle,
+                        accent = rsiColor,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    val macdColor = if (snap.macdHistogram >= 0) BullishGreen else BearishRed
+                    IndicatorPill(
+                        title = "MACD",
+                        value = String.format(Locale.US, "%+.4f", snap.macdHistogram),
+                        subtitle = if (snap.macdLine >= snap.macdSignal) "تقاطع إيجابي" else "تقاطع سلبي",
+                        accent = macdColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val emaColor = if (snap.ema20 >= snap.ema50) BullishGreen else BearishRed
+                    IndicatorPill(
+                        title = "EMA 20 / 50",
+                        value = formatPrice(snap.ema20, decimals),
+                        subtitle = if (snap.ema20 >= snap.ema50) "ترتيب صاعد" else "ترتيب هابط",
+                        accent = emaColor,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    IndicatorPill(
+                        title = "ADX (14) +DI/-DI",
+                        value = String.format(Locale.US, "%.1f", snap.adx14),
+                        subtitle = "+DI ${String.format(Locale.US, "%.0f", snap.plusDi)} / -DI ${String.format(Locale.US, "%.0f", snap.minusDi)}",
+                        accent = EmeraldTeal,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    IndicatorPill(
+                        title = "ATR (14) التقلب",
+                        value = formatPrice(snap.atr14, decimals),
+                        subtitle = "أساس وقف الخسارة",
+                        accent = EmeraldTeal,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    IndicatorPill(
+                        title = "حجم اللوت الذكي",
+                        value = String.format(Locale.US, "%.2f Lot", recommendedLotSize),
+                        subtitle = "حماية حسب رأس المال",
+                        accent = GoldAccent,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Pivot Support & Resistance Strip
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianBg,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("S1 دعم", style = MaterialTheme.typography.labelSmall, color = BullishGreen)
+                            Text(
+                                text = formatPrice(snap.pivots.s1, decimals),
+                                style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("PP ارتكاز", style = MaterialTheme.typography.labelSmall, color = EmeraldTeal)
+                            Text(
+                                text = formatPrice(snap.pivots.pivot, decimals),
+                                style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("R1 مقاومة", style = MaterialTheme.typography.labelSmall, color = BearishRed)
+                            Text(
+                                text = formatPrice(snap.pivots.r1, decimals),
+                                style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                color = TextPrimary
+                            )
+                        }
                     }
                 }
             }
@@ -1977,18 +2100,177 @@ private fun ExecutionTipCard(
 }
 
 @Composable
+fun GatekeeperBlockedNoticeCard(
+    isWeekendClosed: Boolean = false,
+    passedCount: Int,
+    totalCount: Int = 8,
+    modifier: Modifier = Modifier
+) {
+    val accent = NeutralAmber
+    val bg = NeutralContainer.copy(alpha = 0.7f)
+    val minRequired = if (totalCount >= 8) 5 else 3
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gatekeeper_blocked_banner"),
+        shape = RoundedCornerShape(18.dp),
+        color = bg,
+        border = BorderStroke(1.4.dp, accent)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = "حجب الإشارة من الفلاتر",
+                tint = accent,
+                modifier = Modifier.size(34.dp)
+            )
+            Text(
+                text = "⏸️ الفلاتر غير مكتملة ($passedCount/$totalCount)",
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "نجح $passedCount من أصل $totalCount فلاتر فقط. يلزم نجاح $minRequired فلاتر على الأقل لإصدار الإشارة.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+fun MediumRiskWarningBanner(
+    passedCount: Int,
+    totalCount: Int = 8,
+    gatekeeperStatus: GatekeeperStatus = GatekeeperStatus.MEDIUM_RISK,
+    modifier: Modifier = Modifier
+) {
+    val isWarningTier = gatekeeperStatus == GatekeeperStatus.WARNING ||
+        (totalCount >= 8 && passedCount == 6) ||
+        (totalCount < 8 && passedCount == 4)
+    val accent = if (isWarningTier) GoldAccent else NeutralAmber
+    val labelText = if (isWarningTier) {
+        "⚠️ تنبيه: $passedCount / $totalCount فلاتر ناجحة — تحقق من الشرط المتبقي"
+    } else {
+        "⚠️ مخاطرة متوسطة (Medium Risk) — $passedCount / $totalCount فلاتر ناجحة"
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("medium_risk_warning_banner"),
+        shape = RoundedCornerShape(12.dp),
+        color = NeutralContainer.copy(alpha = 0.75f),
+        border = BorderStroke(1.2.dp, accent)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = "تحذير الفلاتر",
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = labelText,
+                style = MaterialTheme.typography.labelLarge,
+                color = accent,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+fun LiveEightGatekeepersBoard(
+    filters: List<SafetyFilterResult>,
+    passedCount: Int,
+    isWeekendClosed: Boolean = false,
+    gatekeeperStatus: GatekeeperStatus = if (filters.size >= 8) {
+        when {
+            passedCount >= 7 -> GatekeeperStatus.CLEAN_PASS
+            passedCount == 6 -> GatekeeperStatus.WARNING
+            passedCount == 5 -> GatekeeperStatus.MEDIUM_RISK
+            else -> GatekeeperStatus.BLOCKED
+        }
+    } else {
+        when {
+            passedCount >= 5 -> GatekeeperStatus.CLEAN_PASS
+            passedCount == 4 -> GatekeeperStatus.WARNING
+            passedCount == 3 -> GatekeeperStatus.MEDIUM_RISK
+            else -> GatekeeperStatus.BLOCKED
+        }
+    },
+    modifier: Modifier = Modifier
+) {
+    SevenSafetyFiltersCard(
+        filters = filters,
+        passedCount = passedCount,
+        isWeekendClosed = isWeekendClosed,
+        gatekeeperStatus = gatekeeperStatus,
+        modifier = modifier
+    )
+}
+
+@Composable
 fun SevenSafetyFiltersCard(
     filters: List<SafetyFilterResult>,
     passedCount: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isWeekendClosed: Boolean = false,
+    gatekeeperStatus: GatekeeperStatus = if (filters.size >= 8) {
+        when {
+            passedCount >= 7 -> GatekeeperStatus.CLEAN_PASS
+            passedCount == 6 -> GatekeeperStatus.WARNING
+            passedCount == 5 -> GatekeeperStatus.MEDIUM_RISK
+            else -> GatekeeperStatus.BLOCKED
+        }
+    } else {
+        when {
+            passedCount >= 5 -> GatekeeperStatus.CLEAN_PASS
+            passedCount == 4 -> GatekeeperStatus.WARNING
+            passedCount == 3 -> GatekeeperStatus.MEDIUM_RISK
+            else -> GatekeeperStatus.BLOCKED
+        }
+    }
 ) {
     if (filters.isEmpty()) return
 
-    val allStrong = passedCount >= 6
-    val headerAccent = when {
-        passedCount >= 6 -> BullishGreen
-        passedCount >= 4 -> EmeraldTeal
-        else -> NeutralAmber
+    val totalCount = filters.size.coerceAtLeast(5)
+    val effectiveStatus = if (totalCount >= 8) {
+        when {
+            passedCount >= 7 -> GatekeeperStatus.CLEAN_PASS
+            passedCount == 6 -> GatekeeperStatus.WARNING
+            passedCount == 5 -> GatekeeperStatus.MEDIUM_RISK
+            else -> GatekeeperStatus.BLOCKED
+        }
+    } else {
+        when {
+            passedCount >= totalCount -> GatekeeperStatus.CLEAN_PASS
+            passedCount == 4 -> GatekeeperStatus.WARNING
+            passedCount == 3 -> GatekeeperStatus.MEDIUM_RISK
+            else -> GatekeeperStatus.BLOCKED
+        }
+    }
+
+    val headerAccent = when (effectiveStatus) {
+        GatekeeperStatus.CLEAN_PASS -> BullishGreen
+        GatekeeperStatus.WARNING -> GoldAccent
+        GatekeeperStatus.MEDIUM_RISK -> NeutralAmber
+        GatekeeperStatus.BLOCKED -> BearishRed
     }
 
     Surface(
@@ -1997,7 +2279,7 @@ fun SevenSafetyFiltersCard(
             .testTag("seven_safety_filters_card"),
         shape = RoundedCornerShape(20.dp),
         color = CardDark,
-        border = BorderStroke(1.2.dp, if (allStrong) BullishGreen.copy(alpha = 0.65f) else BorderSubtle)
+        border = BorderStroke(1.3.dp, headerAccent.copy(alpha = 0.7f))
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -2008,16 +2290,19 @@ fun SevenSafetyFiltersCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.VerifiedUser,
-                        contentDescription = null,
+                        contentDescription = "لوحة الفلاتر الحية",
                         tint = headerAccent,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "فلاتر الأمان السبعة (7 Safety Filters)",
+                        text = "لوحة الفلاتر الحية • $totalCount فلاتر",
                         style = MaterialTheme.typography.titleSmall,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -2029,12 +2314,34 @@ fun SevenSafetyFiltersCard(
                     border = BorderStroke(1.dp, headerAccent.copy(alpha = 0.6f))
                 ) {
                     Text(
-                        text = "$passedCount / ${filters.size}",
+                        text = "$passedCount / $totalCount",
                         style = NumericTextStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
                         color = headerAccent,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = headerAccent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, headerAccent.copy(alpha = 0.55f))
+            ) {
+                Text(
+                    text = when (effectiveStatus) {
+                        GatekeeperStatus.CLEAN_PASS -> "✅ إشارة نظيفة مكتملة الشروط ($passedCount/$totalCount)"
+                        GatekeeperStatus.WARNING -> "⚠️ تنبيه ($passedCount/$totalCount) — مسموحة مع مراقبة الشرط الناقص"
+                        GatekeeperStatus.MEDIUM_RISK -> "⚠️ مخاطرة متوسطة (Medium Risk) — $passedCount/$totalCount"
+                        GatekeeperStatus.BLOCKED -> "⏸️ الفلاتر غير مكتملة ($passedCount/$totalCount)"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = headerAccent,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -2044,7 +2351,7 @@ fun SevenSafetyFiltersCard(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = ObsidianBg,
-                        border = BorderStroke(1.dp, if (filter.passed) BullishGreen.copy(alpha = 0.45f) else BorderSubtle)
+                        border = BorderStroke(1.dp, if (filter.passed) BullishGreen.copy(alpha = 0.45f) else BearishRed.copy(alpha = 0.45f))
                     ) {
                         Row(
                             modifier = Modifier
@@ -2057,11 +2364,9 @@ fun SevenSafetyFiltersCard(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (filter.passed) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                                    contentDescription = null,
-                                    tint = statusColor,
-                                    modifier = Modifier.size(16.dp)
+                                Text(
+                                    text = if (filter.passed) "✅" else "❌",
+                                    fontSize = 14.sp
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -2071,6 +2376,7 @@ fun SevenSafetyFiltersCard(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
+                            Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = statusBg,
@@ -2078,7 +2384,7 @@ fun SevenSafetyFiltersCard(
                             ) {
                                 Text(
                                     text = filter.detailArabic,
-                                    style = NumericTextStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                                    style = NumericTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                                     color = statusColor,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
@@ -2090,4 +2396,834 @@ fun SevenSafetyFiltersCard(
         }
     }
 }
+
+@Composable
+fun ConfidenceBoostersBreakdownCard(
+    breakdown: ConfidenceBoosterBreakdown,
+    modifier: Modifier = Modifier
+) {
+    val accent = when {
+        breakdown.finalConfidencePercent >= 90 -> BullishGreen
+        breakdown.finalConfidencePercent >= 75 -> GoldAccent
+        else -> NeutralAmber
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("confidence_boosters_card"),
+        shape = RoundedCornerShape(20.dp),
+        color = CardDark,
+        border = BorderStroke(1.3.dp, accent.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = "معززات الثقة إلى 98%",
+                        tint = GoldAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "محفزات الثقة المؤسسية (حتى 98%)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = accent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
+                ) {
+                    Text(
+                        text = "${breakdown.finalConfidencePercent}%",
+                        style = NumericTextStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            BoosterFactorRow(
+                title = "1. السيولة المؤسسية + بلوك الأوامر",
+                detail = breakdown.institutionalLiquidityDetailArabic,
+                delta = breakdown.institutionalLiquidityDelta
+            )
+            BoosterFactorRow(
+                title = "2. توافق الفريمات (5m / 15m / 1h)",
+                detail = breakdown.timeframeAlignmentLabelArabic,
+                delta = breakdown.timeframeAlignmentDelta
+            )
+            BoosterFactorRow(
+                title = "3. زخم آخر 3 شموع + الحجم",
+                detail = breakdown.momentumDetailArabic,
+                delta = breakdown.momentumDelta
+            )
+            BoosterFactorRow(
+                title = "4. نبض السوق والتقلب (ATR)",
+                detail = breakdown.marketPulseLabelArabic,
+                delta = breakdown.marketPulseDelta
+            )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = ObsidianBg,
+                border = BorderStroke(1.dp, BorderSubtle)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الأساس ${breakdown.baseIndicatorConfidence}% • تعديل أوزان التعلم ${if (breakdown.weightedFilterAdjustmentDelta >= 0) "+${breakdown.weightedFilterAdjustmentDelta}" else "${breakdown.weightedFilterAdjustmentDelta}"}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "الصافي: ${breakdown.finalConfidencePercent}%",
+                        style = NumericTextStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+                        color = accent
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoosterFactorRow(
+    title: String,
+    detail: String,
+    delta: Int
+) {
+    val badgeColor = when {
+        delta > 0 -> BullishGreen
+        delta < 0 -> BearishRed
+        else -> TextSecondary
+    }
+    val deltaText = when {
+        delta > 0 -> "+$delta%"
+        delta < 0 -> "$delta%"
+        else -> "0%"
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianBg,
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = badgeColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f))
+            ) {
+                Text(
+                    text = deltaText,
+                    style = NumericTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    color = badgeColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun CentralEngineTelemetryCard(
+    snapshot: CentralEngineSnapshot,
+    onToggleAutoExecute: (Boolean) -> Unit,
+    onRunCycleNow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val decisionColor = when (snapshot.decision) {
+        CentralDecision.BUY -> BullishGreen
+        CentralDecision.SELL -> BearishRed
+        CentralDecision.WAIT -> GoldAccent
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("central_engine_telemetry_card"),
+        shape = RoundedCornerShape(20.dp),
+        color = CardDark,
+        border = BorderStroke(1.4.dp, decisionColor.copy(alpha = 0.75f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "المحرك المركزي (6 طبقات • SQLite)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = EmeraldTeal,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${snapshot.activeSymbol} • ${snapshot.activeTimeframe.shortLabel} • ثقة موزونة ${snapshot.weightedConfidencePercent}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = decisionColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, decisionColor)
+                    ) {
+                        Text(
+                            text = snapshot.decision.name,
+                            style = NumericTextStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+                            color = decisionColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onRunCycleNow,
+                        modifier = Modifier.testTag("central_engine_run_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "تشغيل دورة المحرك المركزي",
+                            tint = EmeraldTeal
+                        )
+                    }
+                }
+            }
+
+            CentralLayerRow(
+                layerTitle = "1. طبقة البيانات (Deriv / TwelveData → SQLite)",
+                detail = "المصدر ${snapshot.dataSourceBadge} • شموع مخزنة: ${snapshot.storedCandlesCount} • فريمات متعددة: ${snapshot.multiTimeframeReadyCount}/3",
+                accent = EmeraldTeal
+            )
+            CentralLayerRow(
+                layerTitle = "2. طبقة التحليل (المؤشرات + 4 محفزات → SQLite)",
+                detail = "تحليلات محفوظة: ${snapshot.analysisStoredCount} • دعم RSI / MACD / ADX / EMA / ATR / الحيتان",
+                accent = GoldAccent
+            )
+            CentralLayerRow(
+                layerTitle = "3. طبقة القرار (8 فلاتر + ثقة موزونة)",
+                detail = snapshot.decisionSummaryArabic,
+                accent = decisionColor
+            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianBg,
+                border = BorderStroke(1.dp, BorderSubtle)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "4. طبقة التنفيذ الآلي (Deriv)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = snapshot.lastExecutionOutcome?.statusArabic
+                                ?: "تنفيذ تلقائي عند BUY/SELL • إجمالي المنفّذ: ${snapshot.totalExecutedCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = snapshot.autoExecutionEnabled,
+                        onCheckedChange = onToggleAutoExecute,
+                        modifier = Modifier.testTag("central_engine_auto_exec_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ObsidianBg,
+                            checkedTrackColor = BullishGreen
+                        )
+                    )
+                }
+            }
+            CentralLayerRow(
+                layerTitle = "5. طبقة التعلم الذاتي (تطور الأوزان في SQLite)",
+                detail = "${snapshot.lastLearningSummaryArabic} • صفقات متعلَّمة: ${snapshot.totalLearnedTrades} (متوسط الوزن ${String.format(Locale.US, "%.2f", snapshot.averageFilterWeight)})",
+                accent = BullishGreen
+            )
+            CentralLayerRow(
+                layerTitle = "6. طبقة الأمان والحماية (Fortress)",
+                detail = snapshot.securityStatus.summaryArabic,
+                accent = if (snapshot.securityStatus.canExecuteLiveTrades) EmeraldTeal else BearishRed
+            )
+        }
+    }
+}
+
+@Composable
+private fun CentralLayerRow(
+    layerTitle: String,
+    detail: String,
+    accent: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianBg,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = layerTitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = accent,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+fun HiveMindCommandCard(
+    report: HiveMindReport,
+    onRefreshClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val decisionColor = when (report.decision) {
+        CentralDecision.BUY -> BullishGreen
+        CentralDecision.SELL -> BearishRed
+        CentralDecision.WAIT -> GoldAccent
+    }
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = CardDark,
+        border = BorderStroke(1.3.dp, decisionColor.copy(alpha = 0.7f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("hive_mind_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "العقل الجمعي",
+                        tint = GoldAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "العقل الجمعي (Hive Mind • 10 وكلاء)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "مصدر القرار الوحيد للتطبيق والبوتات",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                if (onRefreshClick != null) {
+                    IconButton(
+                        onClick = onRefreshClick,
+                        modifier = Modifier.testTag("hive_mind_refresh_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "تحديث تصويت العقل الجمعي",
+                            tint = EmeraldTeal
+                        )
+                    }
+                }
+            }
+
+            // Decision & Confidence Banner
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = decisionColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, decisionColor.copy(alpha = 0.65f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "القرار الحاسم: ${report.decision.name} (${report.decision.arabicTitle})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = decisionColor
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, decisionColor)
+                        ) {
+                            Text(
+                                text = "ثقة ${report.confidencePercent}% • ${report.agreeingCount}/${report.totalAgents}",
+                                style = NumericTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = decisionColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = report.decisionReasonArabic,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HiveVoteStatChip(
+                            label = "شراء ${report.buyVotes}",
+                            color = BullishGreen,
+                            modifier = Modifier.weight(1f)
+                        )
+                        HiveVoteStatChip(
+                            label = "بيع ${report.sellVotes}",
+                            color = BearishRed,
+                            modifier = Modifier.weight(1f)
+                        )
+                        HiveVoteStatChip(
+                            label = "انتظار ${report.waitVotes}",
+                            color = NeutralAmber,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (report.candleGateBlocked || report.hasConflict) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BearishContainer,
+                            border = BorderStroke(1.dp, BearishRed.copy(alpha = 0.7f))
+                        ) {
+                            Text(
+                                text = if (report.candleGateBlocked) {
+                                    "⛔ بوابة التحكم بالشمعة: النقاط ${report.candleScore}/100 (يجب > 80 للسماح بالتداول)"
+                                } else {
+                                    "⚠️ تضارب بين الوكلاء — العقل الجمعي يفرض وضع الانتظار لحمايتك"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BearishRed,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 10 Agents Grid (2 columns)
+            val rows = report.votes.chunked(2)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rows.forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { agentVote ->
+                            val voteColor = when (agentVote.vote) {
+                                HiveVote.BUY -> BullishGreen
+                                HiveVote.SELL -> BearishRed
+                                HiveVote.WAIT -> NeutralAmber
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ObsidianBg,
+                                border = BorderStroke(1.dp, voteColor.copy(alpha = 0.45f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${agentVote.agent.orderIndex}. ${agentVote.agent.arabicTitle}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = voteColor.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = agentVote.vote.name,
+                                                style = NumericTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                                color = voteColor,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = agentVote.agent.specialtyArabic,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldTeal
+                                    )
+                                    Text(
+                                        text = agentVote.reasonArabic,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HiveVoteStatChip(
+    label: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = ObsidianBg,
+        border = BorderStroke(1.dp, color.copy(alpha = 0.5f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp, horizontal = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun InsideCandleAnalysisCard(
+    analysis: InsideCandleAnalysis,
+    modifier: Modifier = Modifier
+) {
+    val gatePassed = analysis.passesCandleControlGate
+    val gateColor = if (gatePassed) BullishGreen else BearishRed
+    val predictionColor = when (analysis.nextCandlePrediction) {
+        SignalDirection.BULLISH -> BullishGreen
+        SignalDirection.BEARISH -> BearishRed
+        SignalDirection.NEUTRAL -> NeutralAmber
+    }
+    val pressureColor = when (analysis.pressure) {
+        CandlePressure.BUYING_PRESSURE -> BullishGreen
+        CandlePressure.SELLING_PRESSURE -> BearishRed
+        CandlePressure.BALANCED -> EmeraldTeal
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = CardDark,
+        border = BorderStroke(1.3.dp, gateColor.copy(alpha = 0.65f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("inside_candle_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = "تشريح الشمعة من الداخل",
+                        tint = EmeraldTeal,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "تشريح الشمعة من الداخل (Inside Candle)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "تحليل الجسم والفتائل والحجم والزمن وبوابة (> 80)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (gatePassed) BullishContainer else BearishContainer,
+                    border = BorderStroke(1.dp, gateColor),
+                    modifier = Modifier.testTag("inside_candle_score_badge")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "${analysis.candleScore}/100",
+                            style = NumericTextStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                            color = gateColor
+                        )
+                        Text(
+                            text = if (gatePassed) "مسموح (>80)" else "محظور (≤80)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = gateColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Segmented Anatomy Bar (Upper Wick / Body / Lower Wick)
+            val totalSpan = (analysis.upperWickPercent + analysis.bodyPercent + analysis.lowerWickPercent)
+                .coerceAtLeast(1.0)
+            val upperFrac = (analysis.upperWickPercent / totalSpan).toFloat().coerceIn(0.03f, 1f)
+            val bodyFrac = (analysis.bodyPercent / totalSpan).toFloat().coerceIn(0.03f, 1f)
+            val lowerFrac = (analysis.lowerWickPercent / totalSpan).toFloat().coerceIn(0.03f, 1f)
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "بنية الشمعة (% من المدى الكامل)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(upperFrac)
+                            .fillMaxSize()
+                            .background(BearishRed.copy(alpha = 0.8f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(bodyFrac)
+                            .fillMaxSize()
+                            .background(EmeraldTeal)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(lowerFrac)
+                            .fillMaxSize()
+                            .background(BullishGreen.copy(alpha = 0.85f))
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "ذيل علوي ${String.format(Locale.US, "%.1f", analysis.upperWickPercent)}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BearishRed
+                    )
+                    Text(
+                        text = "الجسم ${String.format(Locale.US, "%.1f", analysis.bodyPercent)}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldTeal,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "ذيل سفلي ${String.format(Locale.US, "%.1f", analysis.lowerWickPercent)}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BullishGreen
+                    )
+                }
+            }
+
+            // Pressure, Volume (>2x Whale), Time Momentum Grid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianBg,
+                    border = BorderStroke(1.dp, pressureColor.copy(alpha = 0.55f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("ضغط الشمعة", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        Text(
+                            text = analysis.pressure.arabicLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = pressureColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (analysis.isWhaleActivity) GoldAccent else BorderSubtle
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("حجم 20 شمعة", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        Text(
+                            text = "${String.format(Locale.US, "%.2f", analysis.volumeRatio)}x ${if (analysis.isWhaleActivity) "🐋 حيتان" else ""}".trim(),
+                            style = NumericTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            color = if (analysis.isWhaleActivity) GoldAccent else TextPrimary
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ObsidianBg,
+                border = BorderStroke(1.dp, BorderSubtle)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الزمن والسرعة:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = analysis.timeMomentum.arabicLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldTeal,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Next Candle Prediction Callout
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = predictionColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, predictionColor.copy(alpha = 0.65f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "توقع الشمعة القادمة: ${analysis.nextCandlePrediction.arabicTitle}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = predictionColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = analysis.predictionHeadlineArabic,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+
 

@@ -74,17 +74,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.CommandCenterAudioEngine
 import com.example.model.InternalChatMessage
 import com.example.model.SignalDirection
-import com.example.ui.components.HolographicGlassPanel
 import com.example.ui.theme.BearishRed
-import com.example.ui.theme.BorderGlow
+import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.BullishGreen
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.CardElevated
 import com.example.ui.theme.EmeraldTeal
 import com.example.ui.theme.EmeraldTealSoft
 import com.example.ui.theme.GoldAccent
-import com.example.ui.theme.HoloBlue
-import com.example.ui.theme.HudTagTextStyle
 import com.example.ui.theme.NeutralAmber
 import com.example.ui.theme.NumericTextStyle
 import com.example.ui.theme.ObsidianBg
@@ -95,10 +92,14 @@ import com.example.ui.viewmodel.InternalChatViewModel
 import com.example.ui.viewmodel.SignalEngineViewModel
 
 private val ChatQuickPrompts = listOf(
+    "كيف حالك يا بيست؟",
+    "احكي لي نكتة 😄",
+    "أنا متوتر",
+    "خسرت صفقة",
+    "احكي لي قصة عن السوق",
     "حلل الذهب 15 دقيقة",
-    "حلل اليورو 5 دقائق",
-    "حلل الباوند ساعة",
-    "حلل البيتكوين 4 ساعات",
+    "لماذا 3800؟",
+    "دروس الخسائر",
     "مساعدة"
 )
 
@@ -107,6 +108,7 @@ fun ChatScreen(
     chatViewModel: InternalChatViewModel,
     signalViewModel: SignalEngineViewModel,
     audioEngine: CommandCenterAudioEngine? = null,
+    beastAgent: com.example.ui.components.GlobalBeastAgentHandle? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -121,6 +123,8 @@ fun ChatScreen(
     var voiceStatusNotice by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
+    val isAppSpeaking by audioEngine?.isSpeaking?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) }
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -139,11 +143,53 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(isAppSpeaking) {
+        if (isAppSpeaking && isDictating) {
+            runCatching { speechRecognizer?.cancel() }
+            isDictating = false
+            voiceStatusNotice = "🔇 تم إيقاف الميكروفون مؤقتاً أثناء نطق المساعد."
+        }
+    }
+
     fun submitQuery(textToSend: String) {
         val clean = textToSend.trim()
         if (clean.isEmpty()) return
         inputText = ""
         voiceStatusNotice = null
+
+        val commanderCmd = com.example.data.audio.parseBeastVoiceCommand(clean)
+        val isHierarchicalAgentCmd = commanderCmd is com.example.data.audio.BeastVoiceCommand.StartAllBots ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.StopAllBots ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.SwitchIndicatorMode ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.QueryDailyProfit ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.CloseAllTrades ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.ConfirmHalfProfitLock ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenDirectionalTrade ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.SimulateTrade ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.ToggleEagleEye ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.TakeCareOfEverything ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenSettings ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenAgentRoom ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenLiveChart ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenMultiAgentBot ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenSafetyFilters ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenNews ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.OpenOracle ||
+            commanderCmd is com.example.data.audio.BeastVoiceCommand.GoMainPage
+
+        if (isHierarchicalAgentCmd && beastAgent != null && commanderCmd != null) {
+            val plan = com.example.domain.SupremeCommanderEngine.buildDispatchPlan(commanderCmd)
+            beastAgent.submitTextCommand(clean)
+            val confirmedReply = beastAgent.uiState.replyBubble.ifBlank {
+                "تم إرسال أمرك إلى ${plan.targetRolesSummaryArabic}: ${plan.executionActionLabelArabic}"
+            }
+            chatViewModel.recordSupremeCommanderExchange(
+                userText = clean,
+                replyText = "👑 ${plan.targetRolesSummaryArabic}\n$confirmedReply"
+            )
+            return
+        }
+
         chatViewModel.sendMessage(
             rawText = clean,
             fallbackSymbol = selectedInstrument.symbol,
@@ -184,7 +230,10 @@ fun ChatScreen(
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull { it.isNotBlank() }
                     .orEmpty()
-                if (spoken.isNotBlank()) {
+                if (spoken.isNotBlank() &&
+                    !isAppSpeaking &&
+                    audioEngine?.isLikelyEchoOfAppSpeech(spoken) != true
+                ) {
                     submitQuery(spoken)
                 }
             }
@@ -255,14 +304,17 @@ fun ChatScreen(
                 .fillMaxSize()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // 1. Top WhatsApp-style Holographic Chat Header
-            HolographicGlassPanel(
-                borderColor = BorderGlow,
-                floatAmplitudeDp = 1.6f,
-                phaseOffsetMs = 0
+            // 1. Clean Dark Chat Header
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = CardDark,
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -288,14 +340,14 @@ fun ChatScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "INTERNAL 7-FILTER ENGINE • LIVE CHAT",
-                                style = HudTagTextStyle.copy(fontSize = 10.sp),
+                                text = "بيست • الصديق الذكي ومحلل الفلاتر",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = EmeraldTeal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "المحادثة الذكية • محلل الفلاتر السبعة",
+                                text = "دردشة ودية • دعم نفسي • تحليل فوري",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TextPrimary,
                                 fontWeight = FontWeight.Bold,
@@ -303,7 +355,7 @@ fun ChatScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "تحليل حقيقي فوري (بدون ChatGPT) • يحفظ آخر 10 رسائل",
+                                text = "سولف معي كصديق أو اطلب «حلل الذهب» للعودة للتداول",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextMuted,
                                 maxLines = 1,
@@ -377,7 +429,7 @@ fun ChatScreen(
                                         color = EmeraldTeal
                                     )
                                     Text(
-                                        text = "جاري تحليل الشموع وفحص الفلاتر السبعة...",
+                                        text = "بيست يفكر في الرد...",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextPrimary
                                     )
@@ -414,8 +466,8 @@ fun ChatScreen(
                             .clickable(enabled = !isAnalyzing) { submitQuery(prompt) }
                             .testTag("chat_prompt_${prompt.hashCode()}"),
                         shape = RoundedCornerShape(50),
-                        color = CardDark.copy(alpha = 0.78f),
-                        border = BorderStroke(1.dp, HoloBlue.copy(alpha = 0.5f))
+                        color = CardDark,
+                        border = BorderStroke(1.dp, BorderSubtle)
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -434,8 +486,8 @@ fun ChatScreen(
             // 4. WhatsApp-style Bottom Composer (Text Input + Voice Mic + Send)
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = CardDark.copy(alpha = 0.9f),
-                border = BorderStroke(1.2.dp, BorderGlow.copy(alpha = 0.65f)),
+                color = CardDark,
+                border = BorderStroke(1.dp, BorderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -477,7 +529,7 @@ fun ChatScreen(
                             .testTag("chat_input_field"),
                         placeholder = {
                             Text(
-                                text = "اكتب: حلل الذهب 15 دقيقة...",
+                                text = "دردش معي أو اكتب: حلل الذهب 15 دقيقة...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 maxLines = 1,
@@ -544,17 +596,44 @@ private fun WhatsAppStyleChatBubble(
             } else {
                 RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
             },
-            color = if (isUser) Color(0xCC0A3A5E) else CardElevated.copy(alpha = 0.88f),
+            color = if (isUser) EmeraldTealSoft else CardElevated,
             border = BorderStroke(
-                width = 1.1.dp,
-                color = if (isUser) HoloBlue.copy(alpha = 0.7f) else signalAccent.copy(alpha = 0.65f)
+                width = 1.dp,
+                color = if (isUser) EmeraldTeal.copy(alpha = 0.5f) else signalAccent.copy(alpha = 0.55f)
             )
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (!isUser && message.signalDirection != null) {
+                if (!isUser && message.isBlocked) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = NeutralAmber.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, NeutralAmber)
+                        ) {
+                            Text(
+                                text = "⏸️ الفلاتر غير مكتملة",
+                                style = NumericTextStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                                color = NeutralAmber,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (message.safetyPassedCount != null) {
+                            Text(
+                                text = "فلاتر ${message.safetyPassedCount}/5",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BearishRed,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else if (!isUser && message.signalDirection != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -579,9 +658,13 @@ private fun WhatsAppStyleChatBubble(
 
                         if (message.safetyPassedCount != null) {
                             Text(
-                                text = "فلاتر ${message.safetyPassedCount}/7",
+                                text = if (message.isMediumRisk) {
+                                    "⚠️ ${message.safetyPassedCount}/5"
+                                } else {
+                                    "فلاتر ${message.safetyPassedCount}/5"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = BullishGreen,
+                                color = if (message.isMediumRisk) NeutralAmber else BullishGreen,
                                 fontWeight = FontWeight.Bold
                             )
                         }

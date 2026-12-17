@@ -268,14 +268,28 @@ function evaluateMonitoredTradeReversal(trade, latestSignal) {
 function buildOracleScenario(signal) {
   if (!signal) return null;
   const rawConf = clamp(signal.confidencePercent || 50, 50, 95);
-  let upProb = 50;
-  if (signal.direction === 'BULLISH') upProb = clamp(rawConf, 55, 88);
-  else if (signal.direction === 'BEARISH') upProb = clamp(100 - rawConf, 12, 45);
-  const downProb = 100 - upProb;
+  const adx = Number(signal.indicators?.adx14 ?? 22);
+  let choppyProb = 14;
+  if (signal.direction === 'NEUTRAL') choppyProb = 34;
+  else if (adx < 16) choppyProb = 28;
+  else if (adx < 22) choppyProb = 18;
+  else if (rawConf >= 84) choppyProb = 10;
+  choppyProb = clamp(choppyProb, 8, 40);
+
+  const pool = 100 - choppyProb;
+  let bullShare = 0.5;
+  if (signal.direction === 'BULLISH') bullShare = clamp(rawConf / 100.0, 0.62, 0.88);
+  else if (signal.direction === 'BEARISH') bullShare = clamp(1.0 - rawConf / 100.0, 0.12, 0.38);
+
+  const upProb = clamp(Math.floor(pool * bullShare), 8, pool - 8);
+  const downProb = pool - upProb;
 
   const moveSpan = Math.max((signal.indicators?.atr14 || 0) * 2.2, Math.abs(signal.takeProfit - signal.entryPrice));
+  const choppyHalfWidth = Math.max((signal.indicators?.atr14 || 0) * 0.65, moveSpan * 0.28);
   const upTarget = signal.direction === 'BULLISH' ? signal.takeProfit : signal.currentPrice + moveSpan;
   const downTarget = signal.direction === 'BEARISH' ? signal.takeProfit : signal.currentPrice - moveSpan;
+  const choppyLow = signal.currentPrice - choppyHalfWidth;
+  const choppyHigh = signal.currentPrice + choppyHalfWidth;
   const dec = signal.instrument?.decimals ?? 2;
 
   return {
@@ -283,10 +297,13 @@ function buildOracleScenario(signal) {
     upTargetPrice: upTarget,
     downProbabilityPercent: downProb,
     downTargetPrice: downTarget,
+    choppyProbabilityPercent: choppyProb,
+    choppyLowPrice: choppyLow,
+    choppyHighPrice: choppyHigh,
     currentPrice: signal.currentPrice,
     decimals: dec,
     symbol: signal.instrument.symbol,
-    summaryArabic: `البصيرة تتوقع: فرصة ${upProb}% لصعود ${signal.instrument.symbol} نحو ${formatPrice(upTarget, dec)}، مقابل ${downProb}% لاحتمال هبوط نحو ${formatPrice(downTarget, dec)}.`
+    summaryArabic: `البصيرة تتوقع لـ ${signal.instrument.symbol}: صعود قوي ${upProb}% (UP) نحو ${formatPrice(upTarget, dec)} • هبوط قوي ${downProb}% (DOWN) نحو ${formatPrice(downTarget, dec)} • تذبذب عرضي ${choppyProb}% (CHOPPY) بين ${formatPrice(choppyLow, dec)} و ${formatPrice(choppyHigh, dec)}.`
   };
 }
 
@@ -334,7 +351,7 @@ function buildDigitalTwinProfile({ winCount = 0, lossCount = 0, consecutiveLosse
 
   let stateKey = 'DISCIPLINED';
   let stateArabic = 'منضبط ومستقر 🟢';
-  let warningArabic = 'توأمك الرقمي مطمئن: أسلوبك الحالي متزن وتنضبط لقواعد الفلاتر السبعة بشكل ممتاز.';
+  let warningArabic = 'توأمك الرقمي مطمئن: أسلوبك الحالي متزن وتنضبط لقواعد الفلاتر الخمسة بشكل ممتاز.';
   let coachingTipArabic = 'استمر بتوثيق أفضل صفقاتك في خزانة الأسرار لتعزيز الثبات.';
 
   if (consecutiveLosses >= 2 || riskScore >= 65) {
@@ -346,7 +363,7 @@ function buildDigitalTwinProfile({ winCount = 0, lossCount = 0, consecutiveLosse
     stateKey = 'CAUTIOUS';
     stateArabic = 'متوتر قليلاً — التزم بالخطة 🟡';
     warningArabic = `توأمك الرقمي يراقبك: التزم بنسبة مخاطرة ثابتة (${Number(riskPercent).toFixed(1)}%) ولا تطارد الشموع السريعة.`;
-    coachingTipArabic = 'ركز فقط على صفقات بثقة 80%+ وتوافق 5/7 فلاتر على الأقل.';
+    coachingTipArabic = 'ركز فقط على صفقات بثقة 80%+ وتوافق 4/5 أو 5/5 فلاتر.';
   }
 
   return {
@@ -368,6 +385,17 @@ function buildRoyalDecree(signal) {
       headlineArabic: 'المرسوم الملكي: بانتظار رصد الحيتان أو الإشارة الذهبية...',
       subDetailArabic: 'الرادار يراقب السيولة المؤسسية الآن',
       symbol: 'XAU/USD',
+      confidencePercent: 0,
+      isBullish: true,
+      whaleDetected: false
+    };
+  }
+  if (signal.isBlockedByGatekeepers || signal.gatekeeperStatus === 'BLOCKED') {
+    return {
+      isActive: false,
+      headlineArabic: '⏸️ الفلاتر غير مكتملة',
+      subDetailArabic: `الفلاتر الأساسية: ${signal.safetyPassedCount ?? 0}/5 ناجح — يلزم 3/5 على الأقل لفتح الإشارة`,
+      symbol: signal.instrument?.symbol || 'XAU/USD',
       confidencePercent: 0,
       isBullish: true,
       whaleDetected: false
@@ -436,7 +464,7 @@ function buildBeastThroneWisdom({
   if (consecutiveLosses === 2) {
     return {
       titleArabic: 'حكمة اليوم من بيست',
-      adviceArabic: 'خسارتان متتاليتان ترفعان خطر التداول الانتقامي — خفف المخاطرة لنصف المعتاد ولا تدخل إلا بتوافق 6/7 فلاتر.',
+      adviceArabic: 'خسارتان متتاليتان ترفعان خطر التداول الانتقامي — خفف المخاطرة لنصف المعتاد ولا تدخل إلا بتوافق 4/5 فلاتر.',
       focusTagArabic: 'كسر موجة التسرع'
     };
   }
@@ -457,27 +485,27 @@ function buildBeastThroneWisdom({
   if (winCount >= 3 && winCount > lossCount) {
     return {
       titleArabic: 'حكمة اليوم من بيست',
-      adviceArabic: `أداؤك قوي بـ ${winCount} صفقات رابحة مقابل ${lossCount} خاسرة — احذر من الثقة المفرطة وحافظ على لوت ثابت وصرامة الفلاتر السبعة.`,
+      adviceArabic: `أداؤك قوي بـ ${winCount} صفقات رابحة مقابل ${lossCount} خاسرة — احذر من الثقة المفرطة وحافظ على لوت ثابت وانضباط الفلاتر الخمسة.`,
       focusTagArabic: 'ثبات المنتصرين'
     };
   }
   if (prophecyAcc >= 0 && prophecyAcc <= 49 && resolved.length >= 3) {
     return {
       titleArabic: 'حكمة اليوم من بيست',
-      adviceArabic: `دقة النبوءات الأخيرة ${prophecyAcc}% — ركز فقط على جلسات لندن ونيويورك وتجنب التداول وقت الأخبار الحرجة.`,
-      focusTagArabic: 'انتقاء التوقيت'
+      adviceArabic: `دقة النبوءات الأخيرة (${prophecyAcc}%) تدعو للتركيز على توافق EMA 50 (15m) وانتظار إشارة 5/5.`,
+      focusTagArabic: 'فلترة الدخول'
     };
   }
-  if (latestSignal && latestSignal.safetyPassedCount < 5) {
+  if (latestSignal && latestSignal.safetyPassedCount <= 2) {
     return {
       titleArabic: 'حكمة اليوم من بيست',
-      adviceArabic: `السوق على ${latestSignal.instrument?.symbol} يمرر ${latestSignal.safetyPassedCount}/7 فلاتر فقط — الصبر هو سلاح القناص حتى تكتمل الشروط.`,
+      adviceArabic: `السوق على ${latestSignal.instrument?.symbol} يمرر ${latestSignal.safetyPassedCount}/5 فلاتر فقط — يلزم 3/5 على الأقل لفتح الإشارة.`,
       focusTagArabic: 'صبر القناص'
     };
   }
   return {
     titleArabic: 'حكمة اليوم من بيست',
-    adviceArabic: 'عرشك متوازن اليوم: راقب افتتاح لندن ونيويورك، التزم بلوت مدروس، ولا تضغط دخول إلا بعد مرور الفلاتر السبعة.',
+    adviceArabic: 'عرشك متوازن اليوم: راقب توافق EMA 50 (15m) مع ADX ≥ 15، والتزم بلوت مدروس مع الفلاتر الخمسة.',
     focusTagArabic: 'القيادة المتزنة'
   };
 }

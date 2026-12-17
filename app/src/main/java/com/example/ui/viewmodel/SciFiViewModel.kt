@@ -9,12 +9,28 @@ import com.example.data.local.SciFiPlatformRepository
 import com.example.data.local.SettingsRepository
 import com.example.data.remote.MarketDataRepository
 import com.example.data.remote.NewsRepository
+import com.example.domain.AutonomousAgentEngine
+import com.example.domain.BeastSelfAwarenessProfile
+import com.example.domain.BeastSovereignEngine
+import com.example.domain.BotBrainContext
+import com.example.domain.DIGITAL_TWIN_STRESS_STOP_ARABIC
+import com.example.domain.EvolutionState
+import com.example.domain.INTUITION_WARNING_ARABIC
+import com.example.domain.IntuitionWarningState
+import com.example.domain.NIGHT_VISION_WATCHMAN_ARABIC
+import com.example.domain.NightVisionState
+import com.example.domain.PROFIT_LOCK_80_AUTO_ARABIC
+import com.example.domain.PROFIT_LOCK_ASK_HALF_ARABIC
 import com.example.domain.SciFiAnalyticsEngine
+import com.example.domain.SubconsciousMemoryEntry
+import com.example.domain.SubconsciousMemoryType
+import com.example.domain.TechnicalIndicatorEngine
 import com.example.model.Candle
 import com.example.model.DarkPoolLiquidityZone
 import com.example.model.DigitalTwinProfile
 import com.example.model.DreamProjectionResult
 import com.example.model.EconomicNewsEvent
+import com.example.model.GatekeeperStatus
 import com.example.model.HeatmapTile
 import com.example.model.InstrumentCatalog
 import com.example.model.KineticMemoryMatch
@@ -72,7 +88,8 @@ class SciFiViewModel(
     private val newsRepository: NewsRepository,
     private val settingsRepository: SettingsRepository,
     private val sciFiRepository: SciFiPlatformRepository,
-    private val analyticsEngine: SciFiAnalyticsEngine
+    private val analyticsEngine: SciFiAnalyticsEngine,
+    private val indicatorEngine: TechnicalIndicatorEngine = TechnicalIndicatorEngine()
 ) : ViewModel() {
 
     private val _persistedState = MutableStateFlow(SciFiPersistedState())
@@ -86,6 +103,9 @@ class SciFiViewModel(
 
     private val _isHeatmapLoading = MutableStateFlow(false)
     val isHeatmapLoading: StateFlow<Boolean> = _isHeatmapLoading.asStateFlow()
+
+    private val _isScannerWeekendClosed = MutableStateFlow(false)
+    val isScannerWeekendClosed: StateFlow<Boolean> = _isScannerWeekendClosed.asStateFlow()
 
     private val _floorFeeds = MutableStateFlow<Map<String, FloorTickerFeed>>(emptyMap())
     val floorFeeds: StateFlow<Map<String, FloorTickerFeed>> = _floorFeeds.asStateFlow()
@@ -161,6 +181,49 @@ class SciFiViewModel(
     private val _voiceAlertEvent = MutableStateFlow<VoiceAlertEvent?>(null)
     val voiceAlertEvent: StateFlow<VoiceAlertEvent?> = _voiceAlertEvent.asStateFlow()
 
+    // 8 Sovereign Beast Features state
+    private val _intuitionWarning = MutableStateFlow(IntuitionWarningState())
+    val intuitionWarning: StateFlow<IntuitionWarningState> = _intuitionWarning.asStateFlow()
+
+    private val _nightVisionOverride = MutableStateFlow<Boolean?>(null)
+    private val _nightVisionState = MutableStateFlow(
+        BeastSovereignEngine.evaluateNightVision(currentUtcHour())
+    )
+    val nightVisionState: StateFlow<NightVisionState> = _nightVisionState.asStateFlow()
+
+    private val _subconsciousRecallReply = MutableStateFlow("")
+    val subconsciousRecallReply: StateFlow<String> = _subconsciousRecallReply.asStateFlow()
+
+    private val _vocalStressScore = MutableStateFlow(0)
+    private val _isVocalStressDetected = MutableStateFlow(false)
+
+    val selfAwarenessProfile: StateFlow<BeastSelfAwarenessProfile> = _persistedState.map { persisted ->
+        BeastSovereignEngine.buildSelfAwarenessProfile(
+            apologies = persisted.apologies,
+            lessons = persisted.tradingLessons
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = BeastSelfAwarenessProfile()
+    )
+
+    val evolutionState: StateFlow<EvolutionState> = _persistedState.map { persisted ->
+        persisted.evolutionState
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = EvolutionState()
+    )
+
+    val subconsciousMemories: StateFlow<List<SubconsciousMemoryEntry>> = _persistedState.map { persisted ->
+        BeastSovereignEngine.pruneOlderThan30Days(persisted.subconsciousMemories)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptyList()
+    )
+
     val dreamProjection: StateFlow<DreamProjectionResult> = combine(
         _dreamBalanceInput,
         _dreamWinRateInput,
@@ -181,13 +244,17 @@ class SciFiViewModel(
 
     val digitalTwinProfile: StateFlow<DigitalTwinProfile> = combine(
         _persistedState,
-        _appSettings
-    ) { state, settings ->
+        _appSettings,
+        _vocalStressScore,
+        _isVocalStressDetected
+    ) { state, settings, vocalScore, vocalStressed ->
         analyticsEngine.buildDigitalTwinProfile(
             winCount = state.winCount,
             lossCount = state.lossCount,
             consecutiveLosses = state.timeLockState.consecutiveLosses,
-            riskPercent = settings.riskPercent.toDouble()
+            riskPercent = settings.riskPercent.toDouble(),
+            vocalStressScore = vocalScore,
+            isVocalStressDetected = vocalStressed
         )
     }.stateIn(
         scope = viewModelScope,
@@ -196,8 +263,14 @@ class SciFiViewModel(
     )
 
     private var lastRecordedSignalSignature = ""
+    private var lastRecordedSubconsciousSig = ""
     private var lastHandledSimTradeId: Long = -1L
+    private var lastPromptedHalfTradeId: Long = -1L
+    private var lastAuto80TradeId: Long = -1L
     private var lastDangerNewsSignature = ""
+    private var lastIntuitionWarningSignature = ""
+    private var lastWatchmanAnnounced = false
+    private var lastStressAnnounced = false
     private val _latestSignalFlow = MutableStateFlow<SignalResult?>(null)
     private var latestPrimarySignal: SignalResult? = null
     private var latestPrimaryCandles: List<Candle> = emptyList()
@@ -278,6 +351,10 @@ class SciFiViewModel(
         _eagleEyeEnabled.value = !_eagleEyeEnabled.value
     }
 
+    fun setEagleEyeEnabled(enabled: Boolean) {
+        _eagleEyeEnabled.value = enabled
+    }
+
     fun onPrimarySignalUpdated(signal: SignalResult, candles: List<Candle>) {
         latestPrimarySignal = signal
         _latestSignalFlow.value = signal
@@ -321,8 +398,83 @@ class SciFiViewModel(
             }
         }
 
-        // 4. Prophecy Log: append new actionable prediction (up to 20) & evaluate existing PENDING ones
-        val updatedProphecies = _persistedState.value.prophecies.map { p ->
+        // 3. Sovereign Intuition (الحدس)
+        val intuition = BeastSovereignEngine.evaluateMarketIntuition(
+            candles = candles,
+            spreadValue = signal.spreadValue,
+            typicalSpread = signal.instrument.typicalSpread,
+            signal = signal
+        )
+        _intuitionWarning.value = intuition
+        val intuitionSig = "${signal.instrument.symbol}_${intuition.hasWarning}_${intuition.reasonArabic}"
+        if (intuition.hasWarning && intuitionSig != lastIntuitionWarningSignature) {
+            lastIntuitionWarningSignature = intuitionSig
+            emitVoiceAlert(INTUITION_WARNING_ARABIC)
+        } else if (!intuition.hasWarning) {
+            lastIntuitionWarningSignature = ""
+        }
+
+        // 5. Night Vision Watchman Mode
+        val nv = BeastSovereignEngine.evaluateNightVision(
+            utcHour = currentUtcHour(),
+            candles = candles,
+            isWatchmanOverrideEnabled = _nightVisionOverride.value
+        )
+        _nightVisionState.value = nv
+        if (nv.signalsSuppressed && !lastWatchmanAnnounced) {
+            lastWatchmanAnnounced = true
+            emitVoiceAlert(NIGHT_VISION_WATCHMAN_ARABIC)
+        } else if (!nv.signalsSuppressed) {
+            lastWatchmanAnnounced = false
+        }
+
+        // 2. Subconscious Memory (30-day persistence for Signals & Predictions)
+        val subSig = "${signal.instrument.symbol}_${signal.timeframe.shortLabel}_${signal.direction.name}_${signal.confidencePercent}_${signal.isBlockedByGatekeepers}"
+        if (!signal.isBlockedByGatekeepers && signal.direction != SignalDirection.NEUTRAL && subSig != lastRecordedSubconsciousSig) {
+            lastRecordedSubconsciousSig = subSig
+            val now = System.currentTimeMillis()
+            val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.US).format(Date(now))
+            val oracle = _oracleScenario.value
+            viewModelScope.launch {
+                sciFiRepository.appendSubconsciousMemory(
+                    SubconsciousMemoryEntry(
+                        id = now,
+                        type = SubconsciousMemoryType.SIGNAL,
+                        symbol = signal.instrument.symbol,
+                        title = "إشارة ${signal.direction.arabicTitle} (${signal.timeframe.shortLabel})",
+                        content = "${signal.summaryArabic} • ثقة ${signal.confidencePercent}%",
+                        timestampMillis = now,
+                        timestampDisplay = fmt
+                    ),
+                    nowMillis = now
+                )
+                if (oracle != null) {
+                    val dominantLabel = when {
+                        oracle.upProbabilityPercent >= oracle.downProbabilityPercent &&
+                            oracle.upProbabilityPercent >= oracle.choppyProbabilityPercent -> "صعود قوي"
+                        oracle.downProbabilityPercent >= oracle.upProbabilityPercent &&
+                            oracle.downProbabilityPercent >= oracle.choppyProbabilityPercent -> "هبوط قوي"
+                        else -> "تذبذب جانبي"
+                    }
+                    sciFiRepository.appendSubconsciousMemory(
+                        SubconsciousMemoryEntry(
+                            id = now + 1L,
+                            type = SubconsciousMemoryType.PREDICTION,
+                            symbol = signal.instrument.symbol,
+                            title = "تنبؤ البصيرة: $dominantLabel",
+                            content = "صعود ${oracle.upProbabilityPercent}% • هبوط ${oracle.downProbabilityPercent}% • تذبذب ${oracle.choppyProbabilityPercent}%",
+                            timestampMillis = now + 1L,
+                            timestampDisplay = fmt
+                        ),
+                        nowMillis = now + 1L
+                    )
+                }
+            }
+        }
+
+        // 4. Prophecy Log: append new actionable prediction (up to 100) & evaluate existing PENDING ones
+        val prevProphecies = _persistedState.value.prophecies
+        val updatedProphecies = prevProphecies.map { p ->
             if (p.symbol.equals(signal.instrument.symbol, ignoreCase = true)) {
                 analyticsEngine.evaluateProphecyWithLivePrice(p, signal.currentPrice)
             } else {
@@ -330,9 +482,42 @@ class SciFiViewModel(
             }
         }.toMutableList()
 
+        // 1. Self-Awareness: If a previously PENDING prophecy transitioned to MISSED, Beast apologizes to The King
+        val newlyMissed = updatedProphecies.filter { next ->
+            next.status == ProphecyStatus.MISSED &&
+                prevProphecies.any { old -> old.id == next.id && old.status == ProphecyStatus.PENDING }
+        }
+        newlyMissed.forEach { missed ->
+            val lesson = AutonomousAgentEngine.analyzeLossLesson(
+                symbol = missed.symbol,
+                contractType = if (missed.direction == SignalDirection.BEARISH) "PUT" else "CALL",
+                pnlUsd = -10.0,
+                entryPrice = missed.entryPrice,
+                candles = candles,
+                newsAlert = _newsHunterAlert.value
+            )
+            val apology = BeastSovereignEngine.createMistakeApology(missed.symbol, lesson)
+            viewModelScope.launch {
+                sciFiRepository.prependTradingLesson(lesson)
+                sciFiRepository.prependApology(apology)
+                sciFiRepository.appendSubconsciousMemory(
+                    SubconsciousMemoryEntry(
+                        id = apology.id,
+                        type = SubconsciousMemoryType.APOLOGY,
+                        symbol = missed.symbol,
+                        title = "اعتذار وتعلّم من نبوءة ${missed.symbol}",
+                        content = apology.apologyArabic,
+                        timestampMillis = apology.id,
+                        timestampDisplay = apology.timestampDisplay
+                    )
+                )
+            }
+            emitVoiceAlert(apology.apologyArabic)
+        }
+
         val sigSignature = "${signal.instrument.symbol}_${signal.timeframe.shortLabel}_${signal.direction.name}_${signal.confidencePercent}"
-        var prophecyChanged = updatedProphecies != _persistedState.value.prophecies
-        if (signal.direction != SignalDirection.NEUTRAL && sigSignature != lastRecordedSignalSignature) {
+        var prophecyChanged = updatedProphecies != prevProphecies
+        if (!signal.isBlockedByGatekeepers && signal.direction != SignalDirection.NEUTRAL && sigSignature != lastRecordedSignalSignature) {
             lastRecordedSignalSignature = sigSignature
             val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.US)
             val newEntry = ProphecyEntry(
@@ -353,7 +538,7 @@ class SciFiViewModel(
         }
         if (prophecyChanged) {
             viewModelScope.launch {
-                sciFiRepository.saveProphecies(updatedProphecies.take(20))
+                sciFiRepository.saveProphecies(updatedProphecies.take(100))
             }
         }
 
@@ -381,12 +566,107 @@ class SciFiViewModel(
 
     fun onSimulatedTradeUpdated(trade: SimulatedTrade?) {
         if (trade == null) return
-        if (trade.status == SimulatedTradeStatus.OPEN) return
+
+        // 7. Profit Lock voice prompts while trade is still OPEN (50% target)
+        if (trade.status == SimulatedTradeStatus.OPEN) {
+            if (trade.progressToTargetPercent >= 50 &&
+                !trade.promptedHalfClose &&
+                !trade.halfClosed &&
+                trade.id != lastPromptedHalfTradeId
+            ) {
+                lastPromptedHalfTradeId = trade.id
+                emitVoiceAlert(PROFIT_LOCK_ASK_HALF_ARABIC)
+            }
+            return
+        }
+
         if (trade.id == lastHandledSimTradeId) return
         lastHandledSimTradeId = trade.id
 
         val isWin = trade.status == SimulatedTradeStatus.HIT_TARGET
         recordCompletedTradeOutcome(isWin)
+
+        if (trade.closedAt80Auto && trade.id != lastAuto80TradeId) {
+            lastAuto80TradeId = trade.id
+            emitVoiceAlert(PROFIT_LOCK_80_AUTO_ARABIC)
+        }
+
+        // 4. Evolution: adapt strategy automatically on EVERY trade (win or loss)
+        val sig = latestPrimarySignal
+        val tfLabel = sig?.timeframe?.shortLabel ?: "15m"
+        viewModelScope.launch {
+            sciFiRepository.evolveFromCompletedTrade(
+                isWin = isWin,
+                timeframeLabel = tfLabel,
+                adxAtEntry = sig?.indicators?.adx14,
+                confidenceAtEntry = sig?.confidencePercent
+            )
+        }
+
+        if (!isWin) {
+            val contractType = if (trade.direction == SignalDirection.BEARISH) "PUT" else "CALL"
+            val lesson = AutonomousAgentEngine.analyzeLossLesson(
+                symbol = trade.symbol,
+                contractType = contractType,
+                pnlUsd = trade.pnlUsd,
+                entryPrice = trade.entryPrice,
+                candles = latestPrimaryCandles,
+                newsAlert = _newsHunterAlert.value
+            )
+            val apology = BeastSovereignEngine.createMistakeApology(trade.symbol, lesson)
+            viewModelScope.launch {
+                sciFiRepository.prependTradingLesson(lesson)
+                sciFiRepository.prependApology(apology)
+                sciFiRepository.appendSubconsciousMemory(
+                    SubconsciousMemoryEntry(
+                        id = apology.id,
+                        type = SubconsciousMemoryType.APOLOGY,
+                        symbol = trade.symbol,
+                        title = "اعتذار وتعلّم من ${trade.symbol}",
+                        content = apology.apologyArabic,
+                        timestampMillis = apology.id,
+                        timestampDisplay = apology.timestampDisplay
+                    )
+                )
+            }
+            emitVoiceAlert(apology.apologyArabic)
+        }
+    }
+
+    fun searchSubconsciousMemory(query: String): String {
+        val reply = BeastSovereignEngine.formatSubconsciousRecallReply(
+            query = query,
+            entries = _persistedState.value.subconsciousMemories
+        )
+        _subconsciousRecallReply.value = reply
+        return reply
+    }
+
+    fun setNightVisionOverride(forceActive: Boolean?) {
+        _nightVisionOverride.value = forceActive
+        _nightVisionState.value = BeastSovereignEngine.evaluateNightVision(
+            utcHour = currentUtcHour(),
+            candles = latestPrimaryCandles,
+            isWatchmanOverrideEnabled = forceActive
+        )
+    }
+
+    fun updateVocalStressScore(score: Int, isStressed: Boolean) {
+        _vocalStressScore.value = score.coerceIn(0, 100)
+        _isVocalStressDetected.value = isStressed
+        val clamped = score.coerceIn(0, 100)
+        val shouldWarn = isStressed || clamped >= 68
+        if (shouldWarn && !lastStressAnnounced) {
+            lastStressAnnounced = true
+            emitVoiceAlert(DIGITAL_TWIN_STRESS_STOP_ARABIC)
+        } else if (!shouldWarn) {
+            lastStressAnnounced = false
+        }
+    }
+
+    private fun currentUtcHour(): Int {
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        return cal.get(java.util.Calendar.HOUR_OF_DAY)
     }
 
     fun recordCompletedTradeOutcome(isWin: Boolean) {
@@ -437,6 +717,7 @@ class SciFiViewModel(
     fun refreshHeatmap() {
         if (_isHeatmapLoading.value) return
         _isHeatmapLoading.value = true
+        _isScannerWeekendClosed.value = false
         val settings = _appSettings.value
         val targetSymbols = listOf(
             "XAU/USD", "XAG/USD", "EUR/USD", "GBP/USD",
@@ -458,12 +739,34 @@ class SciFiViewModel(
                                 preferFreeFeed = settings.preferFreeLiveFeed
                             )
                             val candles = res.getOrNull()?.candles.orEmpty()
-                            analyticsEngine.buildHeatmapTile(inst, candles)
+                            if (candles.size < 30) {
+                                null
+                            } else {
+                                val evaluated = indicatorEngine.analyze(
+                                    instrument = inst,
+                                    timeframe = Timeframe.H1,
+                                    candles = candles,
+                                    targetRiskReward = settings.targetRiskReward.toDouble(),
+                                    atrStopMultiplier = settings.atrStopMultiplier.toDouble(),
+                                    botContext = BotBrainContext(
+                                        multiTimeframeCandles = mapOf(Timeframe.H1 to candles)
+                                    )
+                                )
+                                if (evaluated.isBlockedByGatekeepers) {
+                                    null
+                                } else {
+                                    analyticsEngine.buildHeatmapTile(inst, candles)?.copy(
+                                        gatekeeperPassedCount = evaluated.safetyPassedCount,
+                                        isMediumRisk = evaluated.gatekeeperStatus == GatekeeperStatus.MEDIUM_RISK ||
+                                            evaluated.gatekeeperStatus == GatekeeperStatus.WARNING
+                                    )
+                                }
+                            }
                         }
                     }.awaitAll().filterNotNull()
                 }
+                _heatmapTiles.value = tiles
                 if (tiles.isNotEmpty()) {
-                    _heatmapTiles.value = tiles
                     _whaleNodes.value = analyticsEngine.buildWhaleLiquidityNodes(
                         primarySignal = latestPrimarySignal,
                         candles = latestPrimaryCandles,
@@ -545,7 +848,8 @@ class SciFiViewModel(
                 val sig = "${alert.matchedKeyword}_${alert.headline}"
                 if (sig != lastDangerNewsSignature || customHeadline.isNotBlank()) {
                     lastDangerNewsSignature = sig
-                    emitVoiceAlert(alert.voiceWarningArabic)
+                    val spoken = alert.informantVoiceWarningArabic.ifBlank { alert.voiceWarningArabic }
+                    emitVoiceAlert(spoken)
                 }
             }
         }

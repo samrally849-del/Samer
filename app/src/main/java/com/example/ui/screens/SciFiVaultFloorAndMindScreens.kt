@@ -847,7 +847,7 @@ fun NewsHunterScreen(
             .testTag("news_hunter_screen")
     ) {
         SciFiSubScreenTopBar(
-            title = "صياد الأخبار (News Hunter)",
+            title = "المخبر السري • صياد الأخبار",
             subtitle = "فحص العناوين العالمية للكلمات الخطرة (Fed / War / Crash / CPI)",
             onBack = onBack,
             trailingAction = {
@@ -902,10 +902,12 @@ fun NewsHunterScreen(
                             fontWeight = FontWeight.Bold
                         )
                         if (alert.matchedKeyword != null) {
+                            val voiceText = alert.informantVoiceWarningArabic.ifBlank { alert.voiceWarningArabic }
                             Text(
-                                text = "الكلمة المرصودة: ${alert.matchedKeyword} • التنبيه الصوتي: «${alert.voiceWarningArabic}»",
+                                text = "الكلمة المرصودة: ${alert.matchedKeyword} • تحذير المخبر السري: «$voiceText»",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = GoldAccent
+                                color = GoldAccent,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -1097,6 +1099,26 @@ fun DigitalTwinScreen(
                             textAlign = TextAlign.Center
                         )
 
+                        if (twin.isStressInterventionActive) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = BearishContainer,
+                                border = BorderStroke(1.3.dp, BearishRed),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("digital_twin_stress_stop_banner")
+                            ) {
+                                Text(
+                                    text = "🛑 تدخل التوأم الرقمي: ${twin.stressStopMessageArabic.ifBlank { "أنت متوتر، دعنا نتوقف" }}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = BearishRed,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1104,6 +1126,7 @@ fun DigitalTwinScreen(
                             TwinStatBox("صفقات رابحة", "${twin.winCount}", BullishGreen, Modifier.weight(1f))
                             TwinStatBox("صفقات خاسرة", "${twin.lossCount}", BearishRed, Modifier.weight(1f))
                             TwinStatBox("خطر العاطفة", "${twin.emotionalRiskScore}%", auraColor, Modifier.weight(1f))
+                            TwinStatBox("توتر الصوت", "${twin.vocalStressScore}%", GoldAccent, Modifier.weight(1f))
                         }
                     }
                 }

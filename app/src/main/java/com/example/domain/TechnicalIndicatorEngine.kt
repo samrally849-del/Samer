@@ -1,7 +1,11 @@
 package com.example.domain
 
 import com.example.model.Candle
+import com.example.model.ConfidenceBoosterBreakdown
+import com.example.model.GatekeeperStatus
 import com.example.model.IndicatorSnapshot
+import com.example.model.InsideCandleAnalysis
+import com.example.model.InstrumentCategory
 import com.example.model.PivotLevels
 import com.example.model.SafetyFilterResult
 import com.example.model.SignalDirection
@@ -21,10 +25,16 @@ data class BotBrainContext(
     val dailyCandles: List<Candle> = emptyList(),
     val multiTimeframeCandles: Map<Timeframe, List<Candle>> = emptyMap(),
     val botWeight: Double = 1.0,
-    val isBotPunished: Boolean = false
+    val isBotPunished: Boolean = false,
+    val filterWeights: Map<Int, Double> = emptyMap()
 )
 
 class TechnicalIndicatorEngine {
+
+    fun isUtcWeekendNow(isWeekendOverride: Boolean? = null): Boolean {
+        // Weekend Filter removed: signals allowed 24/7 including Saturday & Sunday (especially Crypto)
+        return false
+    }
 
     fun analyze(
         instrument: TradingInstrument,
@@ -34,6 +44,7 @@ class TechnicalIndicatorEngine {
         targetRiskReward: Double = 2.4,
         atrStopMultiplier: Double = 1.5,
         utcHourOverride: Int? = null,
+        isWeekendOverride: Boolean? = null,
         botContext: BotBrainContext = BotBrainContext()
     ): SignalResult {
         require(candles.size >= 30) {
@@ -82,14 +93,25 @@ class TechnicalIndicatorEngine {
         val isShortTf = timeframe in setOf(Timeframe.M1, Timeframe.M5, Timeframe.M15)
         val killCandleDetected = isShortTf && detectKillCandle(candles)
 
+        val m15Candles = if (timeframe == Timeframe.M15) {
+            candles
+        } else {
+            botContext.multiTimeframeCandles[Timeframe.M15].orEmpty()
+        }
+        val (m15LastClose, ema50M15) = if (m15Candles.size >= 10) {
+            val m15Closes = m15Candles.map { it.close }
+            val m15EmaSeries = calculateEmaSeries(m15Closes, min(50, m15Closes.size))
+            m15Closes.last() to m15EmaSeries.last()
+        } else {
+            currentClose to ema50
+        }
+
         val direction: SignalDirection
-        val confidence: Int
-        val quality: SignalQuality
+        var baseConfidence: Int
 
         if (botContext.isBotPunished || killCandleDetected) {
             direction = SignalDirection.NEUTRAL
-            confidence = 45
-            quality = SignalQuality.WAIT_RANGE
+            baseConfidence = 45
         } else {
             var buyCount = 0.0
             var sellCount = 0.0
@@ -142,22 +164,73 @@ class TechnicalIndicatorEngine {
             if (multiTfBias > 0) buyCount += 2.0
             else if (multiTfBias < 0) sellCount += 2.0
 
+            // Relaxed Trend Tie-Breaker: EMA 50 on 15m timeframe
+            if (buyCount == sellCount) {
+                if (m15LastClose > ema50M15) buyCount += 1.0
+                else if (m15LastClose < ema50M15) sellCount += 1.0
+            }
+
             if (buyCount > sellCount) {
                 direction = SignalDirection.BULLISH
                 val total = buyCount + sellCount
-                confidence = min(95, ((max(buyCount, sellCount) / (total + 0.01)) * 100.0).toInt())
-                quality = if (confidence >= 85) SignalQuality.HIGH_PROBABILITY else SignalQuality.MODERATE
+                baseConfidence = min(90, ((max(buyCount, sellCount) / (total + 0.01)) * 90.0).roundToInt().coerceAtLeast(35))
             } else if (sellCount > buyCount) {
                 direction = SignalDirection.BEARISH
                 val total = buyCount + sellCount
-                confidence = min(95, ((max(buyCount, sellCount) / (total + 0.01)) * 100.0).toInt())
-                quality = if (confidence >= 85) SignalQuality.HIGH_PROBABILITY else SignalQuality.MODERATE
+                baseConfidence = min(90, ((max(buyCount, sellCount) / (total + 0.01)) * 90.0).roundToInt().coerceAtLeast(35))
             } else {
                 direction = SignalDirection.NEUTRAL
-                confidence = 50
-                quality = SignalQuality.WAIT_RANGE
+                baseConfidence = 50
             }
         }
+
+        // 4 Institutional & Structural Confidence Boosters (98% max cap)
+        val liquidityEval = evaluateInstitutionalLiquidityConfirmation(candles, direction)
+        val mtfAlignEval = evaluateTimeframeAlignment5m15m1h(
+            direction = direction,
+            primaryTimeframe = timeframe,
+            primaryCandles = candles,
+            multiTimeframeCandles = botContext.multiTimeframeCandles
+        )
+        val momentumEval = evaluateMomentumConfirmation3Candles(candles, direction)
+        val pulseEval = evaluateMarketPulseVolatility(
+            candles = candles,
+            atr14 = atr14,
+            currentPrice = currentClose,
+            category = instrument.category
+        )
+
+        val confidence: Int
+        val quality: SignalQuality
+        if (direction == SignalDirection.NEUTRAL) {
+            confidence = baseConfidence
+            quality = SignalQuality.WAIT_RANGE
+        } else {
+            val rawBoosted = baseConfidence +
+                liquidityEval.delta +
+                mtfAlignEval.delta +
+                momentumEval.delta +
+                pulseEval.delta
+            confidence = rawBoosted.coerceIn(10, 98)
+            quality = if (confidence >= 85) SignalQuality.HIGH_PROBABILITY else SignalQuality.MODERATE
+        }
+
+        val initialBreakdown = ConfidenceBoosterBreakdown(
+            baseIndicatorConfidence = baseConfidence,
+            institutionalLiquidityDelta = liquidityEval.delta,
+            institutionalLiquidityDetected = liquidityEval.confirmed,
+            institutionalLiquidityDetailArabic = liquidityEval.detailArabic,
+            timeframeAlignmentDelta = mtfAlignEval.delta,
+            timeframeAlignmentLabelArabic = mtfAlignEval.detailArabic,
+            alignedTimeframesCount = mtfAlignEval.alignedCount,
+            momentumDelta = momentumEval.delta,
+            momentumConfirmed = momentumEval.confirmed,
+            momentumDetailArabic = momentumEval.detailArabic,
+            marketPulseDelta = pulseEval.delta,
+            marketPulseLabelArabic = pulseEval.detailArabic,
+            weightedFilterAdjustmentDelta = 0,
+            finalConfidencePercent = confidence
+        )
 
         val clampedRR = targetRiskReward.coerceIn(1.2, 4.0)
         val risk = max(atr14 * atrStopMultiplier.coerceIn(1.0, 3.0), currentClose * 0.0005)
@@ -194,6 +267,12 @@ class TechnicalIndicatorEngine {
         val timestampRaw = candles.last().datetime
         val timestampDisplay = timestampRaw.substringAfter(' ', timestampRaw)
 
+        val isM15Ema50Aligned = when (direction) {
+            SignalDirection.BULLISH -> m15LastClose > ema50M15
+            SignalDirection.BEARISH -> m15LastClose < ema50M15
+            SignalDirection.NEUTRAL -> false
+        }
+
         return buildSignalResult(
             instrument = instrument,
             timeframe = timeframe,
@@ -210,7 +289,11 @@ class TechnicalIndicatorEngine {
             takeProfit = takeProfit,
             isMt5Synced = false,
             candles = candles,
+            h1Candles = botContext.multiTimeframeCandles[Timeframe.H1].orEmpty(),
             utcHourOverride = utcHourOverride,
+            isWeekendOverride = false,
+            confidenceBreakdown = initialBreakdown,
+            filterWeights = botContext.filterWeights,
             indicators = IndicatorSnapshot(
                 rsi14 = rsi14,
                 ema20 = ema20,
@@ -230,7 +313,9 @@ class TechnicalIndicatorEngine {
                 pivots = pivots,
                 ema20Series = ema20Series,
                 ema50Series = ema50Series,
-                whaleDetected = (liveWhale != 0)
+                whaleDetected = (liveWhale != 0),
+                ema50M15 = ema50M15,
+                isM15Ema50Aligned = isM15Ema50Aligned
             )
         )
     }
@@ -248,6 +333,8 @@ class TechnicalIndicatorEngine {
         baseCandles: List<Candle> = emptyList(),
         targetRiskReward: Double = 2.4,
         atrStopMultiplier: Double = 1.5,
+        utcHourOverride: Int? = null,
+        isWeekendOverride: Boolean? = null,
         botContext: BotBrainContext = BotBrainContext()
     ): SignalResult {
         require(manualPrice > 0.0) { "يجب أن يكون السعر المدخل أكبر من صفر." }
@@ -268,6 +355,8 @@ class TechnicalIndicatorEngine {
                 sourceBadge = "سعر يدوي + السوق",
                 targetRiskReward = targetRiskReward,
                 atrStopMultiplier = atrStopMultiplier,
+                utcHourOverride = utcHourOverride,
+                isWeekendOverride = isWeekendOverride,
                 botContext = botContext
             )
         }
@@ -367,6 +456,19 @@ class TechnicalIndicatorEngine {
         val syntheticAdx = (16.0 + (absScore / 78.0) * 24.0).coerceIn(14.0, 42.0)
         val fearGreedScore = ((syntheticRsi * 0.6) + (channelPos * 0.4)).roundToInt().coerceIn(10, 90)
 
+        val m15ManualCandles = botContext.multiTimeframeCandles[Timeframe.M15].orEmpty()
+        val (m15ManualClose, ema50M15Manual) = if (m15ManualCandles.size >= 10) {
+            val c = m15ManualCandles.map { it.close }
+            c.last() to calculateEmaSeries(c, min(50, c.size)).last()
+        } else {
+            manualPrice to prevClose
+        }
+        val m15ManualAligned = when (direction) {
+            SignalDirection.BULLISH -> m15ManualClose > ema50M15Manual
+            SignalDirection.BEARISH -> m15ManualClose < ema50M15Manual
+            SignalDirection.NEUTRAL -> false
+        }
+
         return buildSignalResult(
             instrument = instrument,
             timeframe = timeframe,
@@ -382,6 +484,9 @@ class TechnicalIndicatorEngine {
             stopLoss = stopLoss,
             takeProfit = takeProfit,
             isMt5Synced = false,
+            h1Candles = botContext.multiTimeframeCandles[Timeframe.H1].orEmpty(),
+            utcHourOverride = utcHourOverride,
+            isWeekendOverride = false,
             indicators = IndicatorSnapshot(
                 rsi14 = syntheticRsi,
                 ema20 = pivots.pivot,
@@ -400,7 +505,9 @@ class TechnicalIndicatorEngine {
                 channelPositionPercent = channelPos,
                 pivots = pivots,
                 ema20Series = emptyList(),
-                ema50Series = emptyList()
+                ema50Series = emptyList(),
+                ema50M15 = ema50M15Manual,
+                isM15Ema50Aligned = m15ManualAligned
             )
         )
     }
@@ -444,7 +551,10 @@ class TechnicalIndicatorEngine {
             takeProfit = newTp,
             isMt5Synced = true,
             indicators = original.indicators,
-            existingFilters = original.safetyFilters
+            isWeekendOverride = original.isWeekendClosed,
+            existingFilters = original.safetyFilters,
+            confidenceBreakdown = original.confidenceBreakdown,
+            existingInsideCandle = original.insideCandle
         )
     }
 
@@ -492,8 +602,16 @@ class TechnicalIndicatorEngine {
         isMt5Synced: Boolean,
         indicators: IndicatorSnapshot,
         candles: List<Candle> = emptyList(),
+        h1Candles: List<Candle> = emptyList(),
         utcHourOverride: Int? = null,
-        existingFilters: List<SafetyFilterResult>? = null
+        isWeekendOverride: Boolean? = null,
+        existingFilters: List<SafetyFilterResult>? = null,
+        confidenceBreakdown: ConfidenceBoosterBreakdown = ConfidenceBoosterBreakdown(
+            baseIndicatorConfidence = confidence,
+            finalConfidencePercent = confidence
+        ),
+        filterWeights: Map<Int, Double> = emptyMap(),
+        existingInsideCandle: InsideCandleAnalysis? = null
     ): SignalResult {
         val decimals = instrument.decimals
         val spread = instrument.typicalSpread
@@ -505,20 +623,67 @@ class TechnicalIndicatorEngine {
         val actualReward = abs(takeProfit - entryPrice)
         val actualRR = ((actualReward / actualRisk) * 10.0).roundToInt() / 10.0
 
-        val filters = existingFilters?.takeIf { it.size == 7 } ?: evaluateSevenSafetyFilters(
+        // Weekend filter removed completely — signals remain active 24/7
+        val effectiveWeekendClosed = false
+
+        val filters = existingFilters?.takeIf { it.size == 5 || it.size == 8 } ?: evaluateEightGatekeeperFilters(
             direction = direction,
             actualRR = actualRR,
             indicators = indicators,
             candles = candles,
             currentPrice = currentPrice,
-            utcHourOverride = utcHourOverride
+            h1Candles = h1Candles,
+            utcHourOverride = utcHourOverride,
+            isWeekendOverride = isWeekendOverride,
+            breakdown = confidenceBreakdown
         )
+        val totalCount = filters.size.coerceAtLeast(5)
         val passedCount = filters.count { it.passed }
+        val gatekeeperStatus = if (totalCount >= 8) {
+            when {
+                passedCount >= 7 -> GatekeeperStatus.CLEAN_PASS
+                passedCount == 6 -> GatekeeperStatus.WARNING
+                passedCount == 5 -> GatekeeperStatus.MEDIUM_RISK
+                else -> GatekeeperStatus.BLOCKED
+            }
+        } else {
+            when {
+                passedCount >= 5 -> GatekeeperStatus.CLEAN_PASS
+                passedCount == 4 -> GatekeeperStatus.WARNING
+                passedCount == 3 -> GatekeeperStatus.MEDIUM_RISK
+                else -> GatekeeperStatus.BLOCKED
+            }
+        }
+
+        // Apply learned filter weights delta when non-default SQLite weights are active
+        val weightDelta = if (filterWeights.isNotEmpty() && direction != SignalDirection.NEUTRAL) {
+            val totalWeight = filters.sumOf { filterWeights[it.id] ?: 1.0 }.coerceAtLeast(1.0)
+            val passedWeight = filters.filter { it.passed }.sumOf { filterWeights[it.id] ?: 1.0 }
+            val weightedRatio = passedWeight / totalWeight
+            val unweightedRatio = passedCount.toDouble() / totalCount.toDouble()
+            ((weightedRatio - unweightedRatio) * 30.0).roundToInt().coerceIn(-8, 8)
+        } else {
+            0
+        }
+        val finalConfidence = if (direction == SignalDirection.NEUTRAL) {
+            confidence
+        } else {
+            (confidence + weightDelta).coerceIn(10, 98)
+        }
+        val finalQuality = when {
+            direction == SignalDirection.NEUTRAL -> SignalQuality.WAIT_RANGE
+            finalConfidence >= 85 -> SignalQuality.HIGH_PROBABILITY
+            else -> SignalQuality.MODERATE
+        }
+        val finalBreakdown = confidenceBreakdown.copy(
+            weightedFilterAdjustmentDelta = weightDelta,
+            finalConfidencePercent = finalConfidence
+        )
 
         val tpText = formatPrice(takeProfit, decimals)
         val slText = formatPrice(stopLoss, decimals)
 
-        val summaryArabic = when (direction) {
+        val baseSummaryArabic = when (direction) {
             SignalDirection.BULLISH ->
                 "السوق صاعد: الزخم إيجابي أعلى المتوسطات، والهدف المتوقع $tpText."
             SignalDirection.BEARISH ->
@@ -526,11 +691,21 @@ class TechnicalIndicatorEngine {
             SignalDirection.NEUTRAL ->
                 "السوق في نطاق عرضي: المؤشرات متعادلة، يفضل انتظار كسر واضح لمستويات السيولة."
         }
+        val summaryArabic = when (gatekeeperStatus) {
+            GatekeeperStatus.BLOCKED -> "⏸️ الفلاتر غير مكتملة ($passedCount/$totalCount)"
+            GatekeeperStatus.MEDIUM_RISK -> "⚠️ مخاطرة متوسطة (Medium Risk • $passedCount/$totalCount) • $baseSummaryArabic"
+            GatekeeperStatus.WARNING -> "⚠️ تنبيه ($passedCount/$totalCount فلاتر ناجحة) • $baseSummaryArabic"
+            GatekeeperStatus.CLEAN_PASS -> baseSummaryArabic
+        }
 
-        val strongForecastArabic = when (direction) {
-            SignalDirection.BULLISH -> "التوقع القوي: الشموع الـ 3 القادمة صاعدة إلى $tpText."
-            SignalDirection.BEARISH -> "التوقع القوي: الشموع الـ 3 القادمة هابطة إلى $tpText."
-            SignalDirection.NEUTRAL -> "التوقع القوي: تذبذب محصور قرب ${formatPrice(entryPrice, decimals)} بانتظار اختراق."
+        val strongForecastArabic = if (gatekeeperStatus == GatekeeperStatus.BLOCKED) {
+            "⏸️ الفلاتر غير مكتملة ($passedCount/$totalCount)"
+        } else {
+            when (direction) {
+                SignalDirection.BULLISH -> "التوقع القوي: الشموع الـ 3 القادمة صاعدة إلى $tpText."
+                SignalDirection.BEARISH -> "التوقع القوي: الشموع الـ 3 القادمة هابطة إلى $tpText."
+                SignalDirection.NEUTRAL -> "التوقع القوي: تذبذب محصور قرب ${formatPrice(entryPrice, decimals)} بانتظار اختراق."
+            }
         }
 
         val invalidationArabic = "إذا كسر السعر $slText، فهذا التوقع ملغى."
@@ -538,6 +713,12 @@ class TechnicalIndicatorEngine {
         val breakevenTrigger = when (direction) {
             SignalDirection.BEARISH -> entryPrice - (actualReward * 0.75)
             else -> entryPrice + (actualReward * 0.75)
+        }
+
+        val computedInsideCandle = existingInsideCandle ?: if (candles.isNotEmpty()) {
+            InsideCandleEngine.analyze(candles = candles, timeframe = timeframe)
+        } else {
+            null
         }
 
         return SignalResult(
@@ -551,8 +732,8 @@ class TechnicalIndicatorEngine {
             spreadValue = spread,
             priceChangePercent = changePct,
             direction = direction,
-            confidencePercent = confidence,
-            quality = quality,
+            confidencePercent = finalConfidence,
+            quality = finalQuality,
             summaryArabic = summaryArabic,
             strongForecastArabic = strongForecastArabic,
             invalidationArabic = invalidationArabic,
@@ -565,11 +746,23 @@ class TechnicalIndicatorEngine {
             isMt5Synced = isMt5Synced,
             safetyFilters = filters,
             safetyPassedCount = passedCount,
-            indicators = indicators
+            gatekeeperStatus = gatekeeperStatus,
+            isWeekendClosed = effectiveWeekendClosed,
+            indicators = indicators,
+            confidenceBreakdown = finalBreakdown,
+            insideCandle = computedInsideCandle
         )
     }
 
-    fun evaluateSevenSafetyFilters(
+    /**
+     * Evaluates the 5 relaxed core filters:
+     * 1. Fake-out Scanner
+     * 2. Stop Hunt / Wick Filter
+     * 3. Bullish / Bearish Candle (relaxed — no Engulfing required)
+     * 4. Session (London / NY)
+     * 5. R:R >= 1:1.5
+     */
+    fun evaluateFiveCoreFilters(
         direction: SignalDirection,
         actualRR: Double,
         indicators: IndicatorSnapshot,
@@ -595,7 +788,7 @@ class TechnicalIndicatorEngine {
             direction != SignalDirection.NEUTRAL
         }
 
-        // 2. Stop Hunt (Wick)
+        // 2. Stop Hunt / Wick Filter
         val stopHuntPassed = if (last != null) {
             val body = abs(last.close - last.open).coerceAtLeast(atr * 0.08)
             val upperWick = max(0.0, last.high - max(last.open, last.close))
@@ -610,13 +803,39 @@ class TechnicalIndicatorEngine {
             true
         }
 
-        // 3. R:R >= 1:1.5
-        val rrPassed = actualRR >= 1.5
+        // 3. Relaxed Candle Filter: bullish/bearish last candle even without Engulfing
+        val isEngulfing = if (last != null && prev != null) {
+            when (direction) {
+                SignalDirection.BULLISH -> last.close > last.open && prev.close < prev.open &&
+                    last.close >= prev.open && last.open <= prev.close
+                SignalDirection.BEARISH -> last.close < last.open && prev.close > prev.open &&
+                    last.close <= prev.open && last.open >= prev.close
+                SignalDirection.NEUTRAL -> false
+            }
+        } else {
+            false
+        }
+        val candlePassed = when {
+            direction == SignalDirection.NEUTRAL -> false
+            last != null -> when (direction) {
+                SignalDirection.BULLISH -> last.close > last.open
+                SignalDirection.BEARISH -> last.close < last.open
+                SignalDirection.NEUTRAL -> false
+            }
+            else -> when (direction) {
+                SignalDirection.BULLISH -> currentPrice > indicators.ema50
+                SignalDirection.BEARISH -> currentPrice < indicators.ema50
+                SignalDirection.NEUTRAL -> false
+            }
+        }
+        val candleDetail = when {
+            !candlePassed -> "شمعة معاكسة للاتجاه"
+            isEngulfing -> "ابتلاع قوي"
+            direction == SignalDirection.BULLISH -> "شمعة صاعدة"
+            else -> "شمعة هابطة"
+        }
 
-        // 4. ADX >= 15
-        val adxPassed = indicators.adx14 >= 15.0
-
-        // 5. Session (London 07-16 UTC / NY 12-21 UTC)
+        // 4. Session (London 07-15 UTC / NY 12-20 UTC)
         val utcHour = utcHourOverride ?: Calendar.getInstance(TimeZone.getTimeZone("UTC")).get(Calendar.HOUR_OF_DAY)
         val londonOpen = utcHour in 7..15
         val nyOpen = utcHour in 12..20
@@ -628,24 +847,8 @@ class TechnicalIndicatorEngine {
             else -> "خارج ذروة لندن/نيويورك ($utcHour GMT)"
         }
 
-        // 6. 2-Candle Confirmation
-        val twoCandlePassed = if (last != null && prev != null) {
-            when (direction) {
-                SignalDirection.BULLISH -> last.close >= last.open && prev.close >= prev.open
-                SignalDirection.BEARISH -> last.close <= last.open && prev.close <= prev.open
-                SignalDirection.NEUTRAL -> false
-            }
-        } else {
-            direction != SignalDirection.NEUTRAL
-        }
-
-        // 7. Fear & Greed Extremes
-        val fg = indicators.fearGreedScore
-        val fgPassed = when (direction) {
-            SignalDirection.BULLISH -> fg <= 85
-            SignalDirection.BEARISH -> fg >= 15
-            SignalDirection.NEUTRAL -> fg in 15..85
-        }
+        // 5. R:R >= 1:1.5
+        val rrPassed = actualRR >= 1.5
 
         return listOf(
             SafetyFilterResult(
@@ -662,35 +865,390 @@ class TechnicalIndicatorEngine {
             ),
             SafetyFilterResult(
                 id = 3,
-                nameArabic = "العائد للمخاطرة ≥ 1:1.5",
-                passed = rrPassed,
-                detailArabic = String.format(java.util.Locale.US, "1:%.1f", actualRR)
+                nameArabic = "شمعة الاتجاه",
+                passed = candlePassed,
+                detailArabic = candleDetail
             ),
             SafetyFilterResult(
                 id = 4,
-                nameArabic = "قوة الاتجاه ADX ≥ 15",
-                passed = adxPassed,
-                detailArabic = String.format(java.util.Locale.US, "ADX %.1f", indicators.adx14)
-            ),
-            SafetyFilterResult(
-                id = 5,
                 nameArabic = "جلسة لندن / نيويورك",
                 passed = sessionPassed,
                 detailArabic = sessionDetail
             ),
             SafetyFilterResult(
+                id = 5,
+                nameArabic = "العائد للمخاطرة ≥ 1:1.5",
+                passed = rrPassed,
+                detailArabic = String.format(java.util.Locale.US, "1:%.1f", actualRR)
+            )
+        )
+    }
+
+    fun evaluateEightGatekeeperFilters(
+        direction: SignalDirection,
+        actualRR: Double,
+        indicators: IndicatorSnapshot,
+        candles: List<Candle>,
+        currentPrice: Double,
+        h1Candles: List<Candle> = emptyList(),
+        utcHourOverride: Int? = null,
+        isWeekendOverride: Boolean? = null,
+        breakdown: ConfidenceBoosterBreakdown? = null
+    ): List<SafetyFilterResult> {
+        val coreFive = evaluateFiveCoreFilters(
+            direction = direction,
+            actualRR = actualRR,
+            indicators = indicators,
+            candles = candles,
+            currentPrice = currentPrice,
+            utcHourOverride = utcHourOverride
+        )
+
+        val liquidityEval = if (breakdown == null) {
+            evaluateInstitutionalLiquidityConfirmation(candles, direction)
+        } else null
+
+        val liquidityConfirmed = breakdown?.institutionalLiquidityDetected ?: liquidityEval?.confirmed ?: false
+        val structureAligned = when (direction) {
+            SignalDirection.BULLISH -> currentPrice >= indicators.ema50
+            SignalDirection.BEARISH -> currentPrice <= indicators.ema50
+            SignalDirection.NEUTRAL -> false
+        }
+        val filter6Passed = direction != SignalDirection.NEUTRAL &&
+            (liquidityConfirmed || indicators.whaleDetected || structureAligned)
+        val filter6Detail = when {
+            liquidityConfirmed -> "سحب سيولة + بلوك أوامر (+15%)"
+            indicators.whaleDetected -> "نشاط حيتان مؤكد"
+            structureAligned -> "توافق مع هيكل EMA50"
+            else -> "غياب السيولة المؤسسية"
+        }
+
+        val mtfDelta = breakdown?.timeframeAlignmentDelta ?: 0
+        val h1TrendAligned = if (h1Candles.size >= 20 && direction != SignalDirection.NEUTRAL) {
+            val h1Closes = h1Candles.map { it.close }
+            val h1Ema20 = calculateEmaSeries(h1Closes, 20).last()
+            when (direction) {
+                SignalDirection.BULLISH -> h1Closes.last() >= h1Ema20
+                SignalDirection.BEARISH -> h1Closes.last() <= h1Ema20
+                SignalDirection.NEUTRAL -> false
+            }
+        } else {
+            true
+        }
+        val filter7Passed = direction != SignalDirection.NEUTRAL && mtfDelta >= 0 && h1TrendAligned
+        val filter7Detail = when {
+            mtfDelta > 0 -> "توافق كامل 5m/15m/1h (+20%)"
+            mtfDelta < 0 || !h1TrendAligned -> "تعارض الفريمات (-10%)"
+            else -> "توافق اتجاه الفريم النشط"
+        }
+
+        val momentumConfirmed = breakdown?.momentumConfirmed
+            ?: evaluateMomentumConfirmation3Candles(candles, direction).confirmed
+        val pulseDelta = breakdown?.marketPulseDelta
+            ?: evaluateMarketPulseVolatility(candles, indicators.atr14, currentPrice, InstrumentCategory.METALS).delta
+        val filter8Passed = direction != SignalDirection.NEUTRAL && (momentumConfirmed || pulseDelta >= 0)
+        val filter8Detail = when {
+            pulseDelta < 0 -> "تقلب متطرف (-15%)"
+            momentumConfirmed && pulseDelta > 0 -> "زخم 3 شموع + نبض مستقر (+15%)"
+            momentumConfirmed -> "زخم 3 شموع قوي (+10%)"
+            pulseDelta > 0 -> "نبض سوق مستقر (+5%)"
+            else -> "زخم أو نبض غير حاسم"
+        }
+
+        return coreFive + listOf(
+            SafetyFilterResult(
                 id = 6,
-                nameArabic = "تأكيد شمعتين",
-                passed = twoCandlePassed,
-                detailArabic = if (twoCandlePassed) "شمعتان متوافقتان" else "بانتظار تأكيد الإغلاق"
+                nameArabic = "السيولة المؤسسية وبلوك الأوامر",
+                passed = filter6Passed,
+                detailArabic = filter6Detail
             ),
             SafetyFilterResult(
                 id = 7,
-                nameArabic = "تطرف الخوف والطمع",
-                passed = fgPassed,
-                detailArabic = if (fgPassed) "نطاق طبيعي ($fg)" else "منطقة تطرف ($fg)"
+                nameArabic = "توافق الفريمات (5m / 15m / 1h)",
+                passed = filter7Passed,
+                detailArabic = filter7Detail
+            ),
+            SafetyFilterResult(
+                id = 8,
+                nameArabic = "زخم 3 شموع ونبض السوق",
+                passed = filter8Passed,
+                detailArabic = filter8Detail
             )
         )
+    }
+
+    fun evaluateSevenSafetyFilters(
+        direction: SignalDirection,
+        actualRR: Double,
+        indicators: IndicatorSnapshot,
+        candles: List<Candle>,
+        currentPrice: Double,
+        utcHourOverride: Int? = null,
+        isWeekendOverride: Boolean? = null
+    ): List<SafetyFilterResult> = evaluateEightGatekeeperFilters(
+        direction = direction,
+        actualRR = actualRR,
+        indicators = indicators,
+        candles = candles,
+        currentPrice = currentPrice,
+        utcHourOverride = utcHourOverride,
+        isWeekendOverride = isWeekendOverride
+    )
+
+    // =========================================================================
+    // 4 New 98%-Target Institutional & Structural Confidence Boosters
+    // =========================================================================
+
+    data class BoosterEvaluation(
+        val confirmed: Boolean,
+        val delta: Int,
+        val detailArabic: String,
+        val alignedCount: Int = 0
+    )
+
+    /**
+     * 1. Institutional Liquidity Confirmation (+15%):
+     * Detects a liquidity sweep below/above prior swing extreme followed by an order-block displacement.
+     */
+    fun evaluateInstitutionalLiquidityConfirmation(
+        candles: List<Candle>,
+        direction: SignalDirection
+    ): BoosterEvaluation {
+        if (candles.size < 14 || direction == SignalDirection.NEUTRAL) {
+            return BoosterEvaluation(
+                confirmed = false,
+                delta = 0,
+                detailArabic = "لا يوجد سحب سيولة + بلوك أوامر مؤكد"
+            )
+        }
+        val window = candles.takeLast(min(24, candles.size))
+        val splitIdx = (window.size - 6).coerceAtLeast(4)
+        val priorSwings = window.subList(0, splitIdx)
+        val recentSlice = window.subList(splitIdx, window.size)
+
+        val priorLow = priorSwings.minOf { it.low }
+        val priorHigh = priorSwings.maxOf { it.high }
+        val avgRange = window.map { max(it.high - it.low, 1e-8) }.average().coerceAtLeast(1e-8)
+
+        val sweepDetected = when (direction) {
+            SignalDirection.BULLISH -> recentSlice.any { c ->
+                val range = max(c.high - c.low, 1e-8)
+                val lowerWick = min(c.open, c.close) - c.low
+                (c.low < priorLow && c.close > priorLow) || (lowerWick > range * 0.45 && c.close >= c.open)
+            }
+            SignalDirection.BEARISH -> recentSlice.any { c ->
+                val range = max(c.high - c.low, 1e-8)
+                val upperWick = c.high - max(c.open, c.close)
+                (c.high > priorHigh && c.close < priorHigh) || (upperWick > range * 0.45 && c.close <= c.open)
+            }
+            SignalDirection.NEUTRAL -> false
+        }
+
+        // Order Block: opposing origin candle immediately followed by strong displacement candle in signal direction
+        var orderBlockFound = false
+        for (i in 0 until window.size - 1) {
+            val origin = window[i]
+            val displacement = window[i + 1]
+            val dispBody = abs(displacement.close - displacement.open)
+            val isStrongDisp = dispBody >= avgRange * 1.15
+            when (direction) {
+                SignalDirection.BULLISH -> {
+                    val isBearishOrigin = origin.close <= origin.open
+                    val isBullDisp = displacement.close > displacement.open && displacement.close > origin.high
+                    if (isBearishOrigin && isBullDisp && isStrongDisp) {
+                        orderBlockFound = true
+                        break
+                    }
+                }
+                SignalDirection.BEARISH -> {
+                    val isBullishOrigin = origin.close >= origin.open
+                    val isBearDisp = displacement.close < displacement.open && displacement.close < origin.low
+                    if (isBullishOrigin && isBearDisp && isStrongDisp) {
+                        orderBlockFound = true
+                        break
+                    }
+                }
+                SignalDirection.NEUTRAL -> Unit
+            }
+        }
+
+        return if (sweepDetected && orderBlockFound) {
+            BoosterEvaluation(
+                confirmed = true,
+                delta = 15,
+                detailArabic = "تأكيد سحب سيولة + Order Block مؤسسي (+15%)"
+            )
+        } else {
+            BoosterEvaluation(
+                confirmed = false,
+                delta = 0,
+                detailArabic = "سحب السيولة وكتلة الأوامر غير مكتملين معاً"
+            )
+        }
+    }
+
+    /**
+     * 2. Timeframe Alignment (5m, 15m, 1h):
+     * All 3 aligned => +20%. Conflicting => -10%. Incomplete => 0%.
+     */
+    fun evaluateTimeframeAlignment5m15m1h(
+        direction: SignalDirection,
+        primaryTimeframe: Timeframe,
+        primaryCandles: List<Candle>,
+        multiTimeframeCandles: Map<Timeframe, List<Candle>>
+    ): BoosterEvaluation {
+        if (direction == SignalDirection.NEUTRAL) {
+            return BoosterEvaluation(false, 0, "الاتجاه محايد", 0)
+        }
+        val targetTfs = listOf(Timeframe.M5, Timeframe.M15, Timeframe.H1)
+        val biases = ArrayList<SignalDirection>(3)
+        for (tf in targetTfs) {
+            val tfCandles = multiTimeframeCandles[tf]
+                ?: if (tf == primaryTimeframe) primaryCandles else emptyList()
+            if (tfCandles.size < 10) continue
+            val closes = tfCandles.map { it.close }
+            val lastClose = closes.last()
+            val ema20 = calculateEmaSeries(closes, min(20, closes.size)).last()
+            val ema50 = calculateEmaSeries(closes, min(50, closes.size)).last()
+            val rsi = computeBotRsi(closes, 14)
+            val tfDir = when {
+                (lastClose > ema20 && ema20 >= ema50) || (lastClose > ema50 && rsi > 52.0) -> SignalDirection.BULLISH
+                (lastClose < ema20 && ema20 <= ema50) || (lastClose < ema50 && rsi < 48.0) -> SignalDirection.BEARISH
+                else -> SignalDirection.NEUTRAL
+            }
+            biases.add(tfDir)
+        }
+
+        if (biases.size < 2) {
+            return BoosterEvaluation(
+                confirmed = false,
+                delta = 0,
+                detailArabic = "بيانات 5m/15m/1h غير مكتملة بعد",
+                alignedCount = biases.count { it == direction }
+            )
+        }
+
+        val alignedCount = biases.count { it == direction }
+        val hasConflict = biases.any { it != SignalDirection.NEUTRAL && it != direction }
+
+        return when {
+            biases.size == 3 && alignedCount == 3 -> BoosterEvaluation(
+                confirmed = true,
+                delta = 20,
+                detailArabic = "توافق 5m و 15m و 1h بالكامل (+20%)",
+                alignedCount = 3
+            )
+            hasConflict -> BoosterEvaluation(
+                confirmed = false,
+                delta = -10,
+                detailArabic = "تعارض بين فريمات 5m / 15m / 1h (-10%)",
+                alignedCount = alignedCount
+            )
+            else -> BoosterEvaluation(
+                confirmed = false,
+                delta = 0,
+                detailArabic = "توافق جزئي ($alignedCount/${biases.size})",
+                alignedCount = alignedCount
+            )
+        }
+    }
+
+    /**
+     * 3. Momentum Confirmation (+10%):
+     * Last 3 candles have rising volume AND strong directional closes.
+     */
+    fun evaluateMomentumConfirmation3Candles(
+        candles: List<Candle>,
+        direction: SignalDirection
+    ): BoosterEvaluation {
+        if (candles.size < 3 || direction == SignalDirection.NEUTRAL) {
+            return BoosterEvaluation(false, 0, "زخم 3 شموع غير مؤكد")
+        }
+        val last3 = candles.takeLast(3)
+        val c0 = last3[0]
+        val c1 = last3[1]
+        val c2 = last3[2]
+
+        val strongCloses = last3.all { c ->
+            val range = max(c.high - c.low, 1e-8)
+            val body = abs(c.close - c.open)
+            val strongBody = body >= range * 0.45
+            when (direction) {
+                SignalDirection.BULLISH -> c.close > c.open && strongBody
+                SignalDirection.BEARISH -> c.close < c.open && strongBody
+                SignalDirection.NEUTRAL -> false
+            }
+        }
+        val progressiveCloses = when (direction) {
+            SignalDirection.BULLISH -> c0.close < c1.close && c1.close < c2.close
+            SignalDirection.BEARISH -> c0.close > c1.close && c1.close > c2.close
+            SignalDirection.NEUTRAL -> false
+        }
+        val hasVolume = last3.any { it.volume > 0.0 }
+        val volumeIncreasing = if (hasVolume) {
+            c0.volume < c1.volume && c1.volume < c2.volume
+        } else {
+            val b0 = abs(c0.close - c0.open)
+            val b1 = abs(c1.close - c1.open)
+            val b2 = abs(c2.close - c2.open)
+            b1 >= b0 * 0.9 && b2 > b1
+        }
+
+        return if (strongCloses && progressiveCloses && volumeIncreasing) {
+            BoosterEvaluation(
+                confirmed = true,
+                delta = 10,
+                detailArabic = "تزايد السيولة وإغلاق قوي لآخر 3 شموع (+10%)"
+            )
+        } else {
+            BoosterEvaluation(
+                confirmed = false,
+                delta = 0,
+                detailArabic = "زخم 3 شموع لم يكتمل (حجم أو قوة إغلاق)"
+            )
+        }
+    }
+
+    /**
+     * 4. Market Pulse (Volatility):
+     * Stable volatility => +5%. Extreme volatility => -15%.
+     */
+    fun evaluateMarketPulseVolatility(
+        candles: List<Candle>,
+        atr14: Double,
+        currentPrice: Double,
+        category: InstrumentCategory = InstrumentCategory.METALS
+    ): BoosterEvaluation {
+        if (candles.size < 5 || currentPrice <= 0.0 || atr14 <= 0.0) {
+            return BoosterEvaluation(false, 0, "نبض السوق غير كافٍ للقياس")
+        }
+        val isHighBeta = category == InstrumentCategory.CRYPTO || category == InstrumentCategory.INDICES
+        val atrPct = atr14 / currentPrice
+        val lastRange = max(candles.last().high - candles.last().low, 0.0)
+        val rangeToAtr = lastRange / atr14
+
+        val extremeAtrLimit = if (isHighBeta) 0.030 else 0.012
+        val stableMaxAtr = if (isHighBeta) 0.024 else 0.0095
+        val stableMinAtr = if (isHighBeta) 0.0004 else 0.0001
+        val isWhaleSpike = detectLiveWhale(candles) != 0
+
+        return when {
+            atrPct > extremeAtrLimit || (!isWhaleSpike && rangeToAtr > 2.35) -> BoosterEvaluation(
+                confirmed = false,
+                delta = -15,
+                detailArabic = "نبض متطرف: تقلب حاد يرفع المخاطرة (-15%)"
+            )
+            atrPct in stableMinAtr..stableMaxAtr && rangeToAtr <= 1.75 -> BoosterEvaluation(
+                confirmed = true,
+                delta = 5,
+                detailArabic = "نبض السوق مستقر ومتوازن (+5%)"
+            )
+            else -> BoosterEvaluation(
+                confirmed = false,
+                delta = 0,
+                detailArabic = "نبض السوق معتدل (0%)"
+            )
+        }
     }
 
     private fun computePivots(high: Double, low: Double, close: Double): PivotLevels {
@@ -705,7 +1263,7 @@ class TechnicalIndicatorEngine {
     private fun adxStatusLabel(adx: Double): String = when {
         adx >= 40.0 -> "ترند قوي جداً"
         adx >= 25.0 -> "ترند واضح"
-        adx >= 18.0 -> "بداية اتجاه"
+        adx >= 15.0 -> "بداية اتجاه (ADX ≥ 15)"
         else -> "عرضي"
     }
 

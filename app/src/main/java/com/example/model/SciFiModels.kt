@@ -63,7 +63,9 @@ data class HeatmapTile(
     val changePct: Double,
     val direction: SignalDirection,
     val strengthScore: Int, // -100..+100
-    val signalLabelArabic: String
+    val signalLabelArabic: String,
+    val gatekeeperPassedCount: Int = 8,
+    val isMediumRisk: Boolean = false
 )
 
 data class NewsHunterAlert(
@@ -72,7 +74,8 @@ data class NewsHunterAlert(
     val headline: String,
     val source: String,
     val severityArabic: String,
-    val voiceWarningArabic: String
+    val voiceWarningArabic: String,
+    val informantVoiceWarningArabic: String = "يا ملك، هناك خبر خطير قادم، لا تتداول!"
 )
 
 data class DreamProjectionPoint(
@@ -103,7 +106,10 @@ data class DigitalTwinProfile(
     val lossCount: Int,
     val consecutiveLosses: Int,
     val warningArabic: String,
-    val coachingTipArabic: String
+    val coachingTipArabic: String,
+    val vocalStressScore: Int = 0,
+    val isStressInterventionActive: Boolean = false,
+    val stressStopMessageArabic: String = ""
 )
 
 data class OracleScenario(
@@ -111,6 +117,9 @@ data class OracleScenario(
     val upTargetPrice: Double,
     val downProbabilityPercent: Int,
     val downTargetPrice: Double,
+    val choppyProbabilityPercent: Int = 12,
+    val choppyLowPrice: Double = 0.0,
+    val choppyHighPrice: Double = 0.0,
     val currentPrice: Double,
     val decimals: Int,
     val symbol: String,
@@ -204,5 +213,8 @@ data class InternalChatMessage(
     val stopLoss: String? = null,
     val takeProfit: String? = null,
     val safetyPassedCount: Int? = null,
-    val reasonText: String? = null
+    val reasonText: String? = null,
+    val isBlocked: Boolean = false,
+    val isWeekendClosed: Boolean = false,
+    val isMediumRisk: Boolean = false
 )

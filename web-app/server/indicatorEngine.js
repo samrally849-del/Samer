@@ -8,6 +8,17 @@ const SignalDirection = Object.freeze({
   NEUTRAL: 'NEUTRAL'
 });
 
+const GatekeeperStatus = Object.freeze({
+  CLEAN_PASS: 'CLEAN_PASS',
+  WARNING: 'WARNING',
+  MEDIUM_RISK: 'MEDIUM_RISK',
+  BLOCKED: 'BLOCKED'
+});
+
+function isUtcWeekendNow() {
+  return false;
+}
+
 const SignalQuality = Object.freeze({
   HIGH_PROBABILITY: { key: 'HIGH_PROBABILITY', arabicLabel: 'صفقة عالية الاحتمال' },
   MODERATE: { key: 'MODERATE', arabicLabel: 'فرصة متوسطة' },
@@ -258,7 +269,7 @@ function detectKillCandle(candles) {
 function adxStatusLabel(adx) {
   if (adx >= 40.0) return 'ترند قوي جداً';
   if (adx >= 25.0) return 'ترند واضح';
-  if (adx >= 18.0) return 'بداية اتجاه';
+  if (adx >= 15.0) return 'بداية اتجاه (ADX ≥ 15)';
   return 'عرضي';
 }
 
@@ -270,7 +281,14 @@ function fearGreedStatusLabel(score) {
   return 'خوف شديد';
 }
 
-function evaluateSevenSafetyFilters({ direction, actualRR, indicators, candles, currentPrice, utcHourOverride = null }) {
+function evaluateFiveCoreFilters({
+  direction,
+  actualRR,
+  indicators,
+  candles,
+  currentPrice,
+  utcHourOverride = null
+}) {
   const last = candles && candles.length > 0 ? candles[candles.length - 1] : null;
   const prev = candles && candles.length >= 2 ? candles[candles.length - 2] : null;
   const atr = Math.max(indicators.atr14, currentPrice * 0.0005);
@@ -286,7 +304,7 @@ function evaluateSevenSafetyFilters({ direction, actualRR, indicators, candles, 
     else fakeOutPassed = false;
   }
 
-  // 2. Stop Hunt (Wick)
+  // 2. Stop Hunt / Wick Filter
   let stopHuntPassed = true;
   if (last) {
     const body = Math.max(Math.abs(last.close - last.open), atr * 0.08);
@@ -298,13 +316,32 @@ function evaluateSevenSafetyFilters({ direction, actualRR, indicators, candles, 
     else stopHuntPassed = upperWick <= maxAllowed && lowerWick <= maxAllowed;
   }
 
-  // 3. R:R >= 1:1.5
-  const rrPassed = actualRR >= 1.5;
+  // 3. Relaxed Candle Filter: last candle bullish/bearish (Engulfing no longer required)
+  let isEngulfing = false;
+  if (last && prev) {
+    if (direction === SignalDirection.BULLISH) {
+      isEngulfing = last.close > last.open && prev.close < prev.open && last.close >= prev.open && last.open <= prev.close;
+    } else if (direction === SignalDirection.BEARISH) {
+      isEngulfing = last.close < last.open && prev.close > prev.open && last.close <= prev.open && last.open >= prev.close;
+    }
+  }
+  let candlePassed = false;
+  if (direction === SignalDirection.NEUTRAL) {
+    candlePassed = false;
+  } else if (last) {
+    candlePassed = direction === SignalDirection.BULLISH ? last.close > last.open : last.close < last.open;
+  } else {
+    candlePassed = direction === SignalDirection.BULLISH ? currentPrice > indicators.ema50 : currentPrice < indicators.ema50;
+  }
+  const candleDetail = !candlePassed
+    ? 'شمعة معاكسة للاتجاه'
+    : isEngulfing
+    ? 'ابتلاع قوي'
+    : direction === SignalDirection.BULLISH
+    ? 'شمعة صاعدة'
+    : 'شمعة هابطة';
 
-  // 4. ADX >= 15
-  const adxPassed = indicators.adx14 >= 15.0;
-
-  // 5. Session (London 07-15 UTC / NY 12-20 UTC)
+  // 4. Session (London 07-15 UTC / NY 12-20 UTC)
   const utcHour = utcHourOverride !== null && utcHourOverride !== undefined ? utcHourOverride : new Date().getUTCHours();
   const londonOpen = utcHour >= 7 && utcHour <= 15;
   const nyOpen = utcHour >= 12 && utcHour <= 20;
@@ -314,19 +351,8 @@ function evaluateSevenSafetyFilters({ direction, actualRR, indicators, candles, 
   else if (londonOpen) sessionDetail = 'جلسة لندن نشطة';
   else if (nyOpen) sessionDetail = 'جلسة نيويورك نشطة';
 
-  // 6. 2-Candle Confirmation
-  let twoCandlePassed = direction !== SignalDirection.NEUTRAL;
-  if (last && prev) {
-    if (direction === SignalDirection.BULLISH) twoCandlePassed = last.close >= last.open && prev.close >= prev.open;
-    else if (direction === SignalDirection.BEARISH) twoCandlePassed = last.close <= last.open && prev.close <= prev.open;
-    else twoCandlePassed = false;
-  }
-
-  // 7. Fear & Greed Extremes
-  const fg = indicators.fearGreedScore;
-  let fgPassed = fg >= 15 && fg <= 85;
-  if (direction === SignalDirection.BULLISH) fgPassed = fg <= 85;
-  else if (direction === SignalDirection.BEARISH) fgPassed = fg >= 15;
+  // 5. R:R >= 1:1.5
+  const rrPassed = actualRR >= 1.5;
 
   return [
     {
@@ -343,35 +369,31 @@ function evaluateSevenSafetyFilters({ direction, actualRR, indicators, candles, 
     },
     {
       id: 3,
-      nameArabic: 'العائد للمخاطرة ≥ 1:1.5',
-      passed: rrPassed,
-      detailArabic: `1:${actualRR.toFixed(1)}`
+      nameArabic: 'شمعة الاتجاه',
+      passed: candlePassed,
+      detailArabic: candleDetail
     },
     {
       id: 4,
-      nameArabic: 'قوة الاتجاه ADX ≥ 15',
-      passed: adxPassed,
-      detailArabic: `ADX ${indicators.adx14.toFixed(1)}`
-    },
-    {
-      id: 5,
       nameArabic: 'جلسة لندن / نيويورك',
       passed: sessionPassed,
       detailArabic: sessionDetail
     },
     {
-      id: 6,
-      nameArabic: 'تأكيد شمعتين',
-      passed: twoCandlePassed,
-      detailArabic: twoCandlePassed ? 'شمعتان متوافقتان' : 'بانتظار تأكيد الإغلاق'
-    },
-    {
-      id: 7,
-      nameArabic: 'تطرف الخوف والطمع',
-      passed: fgPassed,
-      detailArabic: fgPassed ? `نطاق طبيعي (${fg})` : `منطقة تطرف (${fg})`
+      id: 5,
+      nameArabic: 'العائد للمخاطرة ≥ 1:1.5',
+      passed: rrPassed,
+      detailArabic: `1:${actualRR.toFixed(1)}`
     }
   ];
+}
+
+function evaluateEightGatekeeperFilters(params) {
+  return evaluateFiveCoreFilters(params);
+}
+
+function evaluateSevenSafetyFilters(params) {
+  return evaluateFiveCoreFilters(params);
 }
 
 function buildSignalResult({
@@ -404,10 +426,13 @@ function buildSignalResult({
   const actualReward = Math.abs(takeProfit - entryPrice);
   const actualRR = Math.round((actualReward / actualRisk) * 10.0) / 10.0;
 
+  // Weekend filter removed completely — signals remain active 24/7
+  const effectiveWeekendClosed = false;
+
   const safetyFilters =
-    existingFilters && existingFilters.length === 7
+    existingFilters && existingFilters.length === 5
       ? existingFilters
-      : evaluateSevenSafetyFilters({
+      : evaluateFiveCoreFilters({
           direction,
           actualRR,
           indicators,
@@ -417,23 +442,49 @@ function buildSignalResult({
         });
   const safetyPassedCount = safetyFilters.filter((f) => f.passed).length;
 
+  let gatekeeperStatus;
+  if (safetyPassedCount >= 5) {
+    gatekeeperStatus = GatekeeperStatus.CLEAN_PASS;
+  } else if (safetyPassedCount === 4) {
+    gatekeeperStatus = GatekeeperStatus.WARNING;
+  } else if (safetyPassedCount === 3) {
+    gatekeeperStatus = GatekeeperStatus.MEDIUM_RISK;
+  } else {
+    gatekeeperStatus = GatekeeperStatus.BLOCKED;
+  }
+  const isBlockedByGatekeepers = gatekeeperStatus === GatekeeperStatus.BLOCKED;
+
   const tpText = formatPrice(takeProfit, decimals);
   const slText = formatPrice(stopLoss, decimals);
 
-  let summaryArabic;
+  let baseSummaryArabic;
   let strongForecastArabic;
   if (direction === SignalDirection.BULLISH) {
-    summaryArabic = `السوق صاعد: الزخم إيجابي أعلى المتوسطات، والهدف المتوقع ${tpText}.`;
+    baseSummaryArabic = `السوق صاعد: الزخم إيجابي أعلى المتوسطات، والهدف المتوقع ${tpText}.`;
     strongForecastArabic = `التوقع القوي: الشموع الـ 3 القادمة صاعدة إلى ${tpText}.`;
   } else if (direction === SignalDirection.BEARISH) {
-    summaryArabic = `السوق هابط: الزخم سلبي تحت الضغط البيعي، والهدف المتوقع ${tpText}.`;
+    baseSummaryArabic = `السوق هابط: الزخم سلبي تحت الضغط البيعي، والهدف المتوقع ${tpText}.`;
     strongForecastArabic = `التوقع القوي: الشموع الـ 3 القادمة هابطة إلى ${tpText}.`;
   } else {
-    summaryArabic = 'السوق في نطاق عرضي: المؤشرات متعادلة، يفضل انتظار كسر واضح لمستويات السيولة.';
+    baseSummaryArabic = 'السوق في نطاق عرضي: المؤشرات متعادلة، يفضل انتظار كسر واضح لمستويات السيولة.';
     strongForecastArabic = `التوقع القوي: تذبذب محصور قرب ${formatPrice(entryPrice, decimals)} بانتظار اختراق.`;
   }
 
-  const invalidationArabic = `إذا كسر السعر ${slText}، فهذا التوقع ملغى.`;
+  let summaryArabic;
+  if (isBlockedByGatekeepers) {
+    summaryArabic = `⏸️ الفلاتر غير مكتملة (${safetyPassedCount}/5)`;
+    strongForecastArabic = `⏸️ الفلاتر غير مكتملة (${safetyPassedCount}/5)`;
+  } else if (gatekeeperStatus === GatekeeperStatus.MEDIUM_RISK) {
+    summaryArabic = `⚠️ مخاطرة متوسطة (Medium Risk) • ${baseSummaryArabic}`;
+  } else if (gatekeeperStatus === GatekeeperStatus.WARNING) {
+    summaryArabic = `⚠️ تنبيه (4/5 فلاتر ناجحة) • ${baseSummaryArabic}`;
+  } else {
+    summaryArabic = baseSummaryArabic;
+  }
+
+  const invalidationArabic = isBlockedByGatekeepers
+    ? `⏸️ الفلاتر غير مكتملة (${safetyPassedCount}/5)`
+    : `إذا كسر السعر ${slText}، فهذا التوقع ملغى.`;
   const breakevenTriggerPrice =
     direction === SignalDirection.BEARISH
       ? entryPrice - actualReward * 0.75
@@ -472,6 +523,9 @@ function buildSignalResult({
     isMt5Synced,
     safetyFilters,
     safetyPassedCount,
+    gatekeeperStatus,
+    isWeekendClosed: effectiveWeekendClosed,
+    isBlockedByGatekeepers,
     indicators
   };
 }
@@ -484,6 +538,7 @@ function analyzeCandles({
   targetRiskReward = 2.4,
   atrStopMultiplier = 1.5,
   utcHourOverride = null,
+  isWeekendOverride = null,
   botContext = {}
 }) {
   if (!candles || candles.length < 30) {
@@ -576,6 +631,27 @@ function analyzeCandles({
     if (multiTfBias > 0) buyCount += 2.0;
     else if (multiTfBias < 0) sellCount += 2.0;
 
+    // Relaxed Trend Context: EMA 50 on 15m timeframe (tie-breaker & trend metadata)
+    const m15Source =
+      botContext.multiTimeframeCandles && Array.isArray(botContext.multiTimeframeCandles.M15) && botContext.multiTimeframeCandles.M15.length > 0
+        ? botContext.multiTimeframeCandles.M15
+        : timeframe.key === 'M15'
+        ? candles
+        : [];
+    let m15LastClose = currentClose;
+    let ema50M15 = ema50;
+    if (m15Source.length >= 10) {
+      const m15Closes = m15Source.map((c) => c.close);
+      m15LastClose = m15Closes[m15Closes.length - 1];
+      const m15EmaSeries = calculateEmaSeries(m15Closes, Math.min(50, m15Closes.length));
+      ema50M15 = m15EmaSeries[m15EmaSeries.length - 1];
+    }
+
+    if (buyCount === sellCount) {
+      if (m15LastClose > ema50M15) buyCount += 1.0;
+      else if (m15LastClose < ema50M15) sellCount += 1.0;
+    }
+
     if (buyCount > sellCount) {
       direction = SignalDirection.BULLISH;
       const total = buyCount + sellCount;
@@ -591,6 +667,14 @@ function analyzeCandles({
       confidence = 50;
       quality = SignalQuality.WAIT_RANGE;
     }
+
+    var computedEma50M15 = ema50M15;
+    var computedM15Aligned =
+      direction === SignalDirection.BULLISH
+        ? m15LastClose > ema50M15
+        : direction === SignalDirection.BEARISH
+        ? m15LastClose < ema50M15
+        : false;
   }
 
   const clampedRR = clamp(targetRiskReward, 1.2, 4.0);
@@ -628,6 +712,8 @@ function analyzeCandles({
     ema20,
     ema50,
     ema200,
+    ema50M15: typeof computedEma50M15 === 'number' ? computedEma50M15 : ema50,
+    isM15Ema50Aligned: Boolean(computedM15Aligned),
     macdLine: macd.line,
     macdSignal: macd.signal,
     macdHistogram: macd.histogram,
@@ -662,7 +748,8 @@ function analyzeCandles({
     isMt5Synced: false,
     indicators,
     candles,
-    utcHourOverride
+    utcHourOverride,
+    isWeekendOverride: false
   });
 }
 
@@ -676,6 +763,8 @@ function analyzeManualPrice({
   baseCandles = [],
   targetRiskReward = 2.4,
   atrStopMultiplier = 1.5,
+  utcHourOverride = null,
+  isWeekendOverride = null,
   botContext = {}
 }) {
   if (!Number.isFinite(manualPrice) || manualPrice <= 0.0) {
@@ -699,6 +788,8 @@ function analyzeManualPrice({
       sourceBadge: 'سعر يدوي + السوق',
       targetRiskReward,
       atrStopMultiplier,
+      utcHourOverride,
+      isWeekendOverride,
       botContext
     });
   }
@@ -795,6 +886,22 @@ function analyzeManualPrice({
   const syntheticAdx = clamp(16.0 + (absScore / 78.0) * 24.0, 14.0, 42.0);
   const fearGreedScore = clamp(Math.round(syntheticRsi * 0.6 + channelPos * 0.4), 10, 90);
 
+  const m15ManualCandles = (botContext.multiTimeframeCandles && botContext.multiTimeframeCandles.M15) || [];
+  let m15ManualClose = manualPrice;
+  let ema50M15Manual = prevClose;
+  if (m15ManualCandles.length >= 10) {
+    const m15Closes = m15ManualCandles.map((c) => c.close);
+    m15ManualClose = m15Closes[m15Closes.length - 1];
+    const m15EmaSeries = calculateEmaSeries(m15Closes, Math.min(50, m15Closes.length));
+    ema50M15Manual = m15EmaSeries[m15EmaSeries.length - 1];
+  }
+  const m15ManualAligned =
+    direction === SignalDirection.BULLISH
+      ? m15ManualClose > ema50M15Manual
+      : direction === SignalDirection.BEARISH
+      ? m15ManualClose < ema50M15Manual
+      : false;
+
   return buildSignalResult({
     instrument,
     timeframe,
@@ -810,11 +917,15 @@ function analyzeManualPrice({
     stopLoss,
     takeProfit,
     isMt5Synced: false,
+    utcHourOverride,
+    isWeekendOverride: false,
     indicators: {
       rsi14: syntheticRsi,
       ema20: pivots.pivot,
       ema50: prevClose,
       ema200: (high + low) / 2.0,
+      ema50M15: ema50M15Manual,
+      isM15Ema50Aligned: m15ManualAligned,
       macdLine: manualPrice - pivots.pivot,
       macdSignal: 0.0,
       macdHistogram: manualPrice - prevClose,
@@ -861,6 +972,7 @@ function syncWithBrokerPrice(original, brokerPrice) {
     takeProfit: newTp,
     isMt5Synced: true,
     indicators: original.indicators,
+    isWeekendOverride: typeof original.isWeekendClosed === 'boolean' ? original.isWeekendClosed : null,
     existingFilters: original.safetyFilters
   });
 }
@@ -894,7 +1006,7 @@ function computeMarketSentiment(signal) {
   ) {
     return MarketSentimentLevel.EXPLOSIVE;
   }
-  if (signal.direction === SignalDirection.NEUTRAL || ind.adx14 < 18.0 || signal.safetyPassedCount <= 3) {
+  if (signal.direction === SignalDirection.NEUTRAL || ind.adx14 < 15.0 || signal.safetyPassedCount <= 2) {
     return MarketSentimentLevel.CHOPPY;
   }
   return MarketSentimentLevel.CALM;
@@ -932,13 +1044,19 @@ module.exports = {
   evaluatePriceAccuracy,
   SignalDirection,
   SignalQuality,
+  GatekeeperStatus,
   MarketSentimentLevel,
+  isUtcWeekendNow,
   analyzeCandles,
   analyzeManualPrice,
   syncWithBrokerPrice,
   calculateRecommendedLotSize,
+  evaluateFiveCoreFilters,
+  evaluateEightGatekeeperFilters,
   evaluateSevenSafetyFilters,
   computeMarketSentiment,
+  calculateEmaSeries,
+  calculateMacd,
   computeBotRsi,
   computeBotAtr,
   computeBotAdx,

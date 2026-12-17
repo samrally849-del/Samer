@@ -22,12 +22,13 @@ data class BackendSignalAnalysis(
     val signal: SignalResult,
     val candles: List<Candle>,
     val reversalWarningsCount: Int = 0,
-    val brokerReferencePrice: Double? = null
+    val brokerReferencePrice: Double? = null,
+    val multiTimeframeCandles: Map<Timeframe, List<Candle>> = emptyMap()
 )
 
 /**
- * Backend signal orchestration service executing the full bot.py expert_analysis pipeline
- * under the hood (primary candles + 1D whale bias + 5-timeframe RSI consensus + 7 safety filters).
+ * Backend signal orchestration service executing the full expert analysis pipeline
+ * under the hood (primary candles + 1D whale bias + multi-timeframe alignment + 8 weighted filters).
  */
 class BotSignalBackendService(
     private val marketDataRepository: MarketDataRepository,
@@ -59,7 +60,8 @@ class BotSignalBackendService(
         derivApiToken: String,
         preferFreeFeed: Boolean,
         targetRiskReward: Double,
-        atrStopMultiplier: Double
+        atrStopMultiplier: Double,
+        filterWeights: Map<Int, Double> = emptyMap()
     ): Result<BackendSignalAnalysis> = withContext(Dispatchers.IO) {
         val primaryResult = marketDataRepository.fetchCandles(
             instrument = instrument,
@@ -96,7 +98,8 @@ class BotSignalBackendService(
             dailyCandles = multiTfMap[Timeframe.D1].orEmpty(),
             multiTimeframeCandles = multiTfMap,
             botWeight = weightState.weight,
-            isBotPunished = weightState.isPunished
+            isBotPunished = weightState.isPunished,
+            filterWeights = filterWeights
         )
 
         val analysis = withContext(Dispatchers.Default) {
@@ -117,7 +120,8 @@ class BotSignalBackendService(
                 signal = signal,
                 candles = payload.candles,
                 reversalWarningsCount = reversalWarnings,
-                brokerReferencePrice = payload.brokerReferencePrice
+                brokerReferencePrice = payload.brokerReferencePrice,
+                multiTimeframeCandles = multiTfMap
             )
         }
 
@@ -136,7 +140,8 @@ class BotSignalBackendService(
         derivAppId: String,
         derivApiToken: String,
         targetRiskReward: Double,
-        atrStopMultiplier: Double
+        atrStopMultiplier: Double,
+        filterWeights: Map<Int, Double> = emptyMap()
     ): BackendSignalAnalysis = withContext(Dispatchers.IO) {
         val multiTfMap = if (baseCandles.size >= 30) {
             fetchMultiTimeframeContextSafely(
@@ -156,7 +161,8 @@ class BotSignalBackendService(
             dailyCandles = multiTfMap[Timeframe.D1].orEmpty(),
             multiTimeframeCandles = multiTfMap,
             botWeight = weightState.weight,
-            isBotPunished = weightState.isPunished
+            isBotPunished = weightState.isPunished,
+            filterWeights = filterWeights
         )
 
         withContext(Dispatchers.Default) {
@@ -180,7 +186,8 @@ class BotSignalBackendService(
             BackendSignalAnalysis(
                 signal = result,
                 candles = displayCandles,
-                reversalWarningsCount = 0
+                reversalWarningsCount = 0,
+                multiTimeframeCandles = multiTfMap
             )
         }
     }

@@ -69,6 +69,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.viewmodel.IndicatorDisplayMode
 import com.example.ui.viewmodel.SciFiViewModel
 import com.example.ui.viewmodel.SignalEngineViewModel
 import com.example.ui.viewmodel.SignalInputMode
@@ -91,6 +92,7 @@ fun LiveChartScreen(
     val candleCountdownText by viewModel.candleCountdownText.collectAsStateWithLifecycle()
     val lastTickClockText by viewModel.lastTickClockText.collectAsStateWithLifecycle()
     val inputMode by viewModel.inputMode.collectAsStateWithLifecycle()
+    val indicatorDisplayMode by viewModel.indicatorDisplayMode.collectAsStateWithLifecycle()
 
     val pulse = rememberInfiniteTransition(label = "live_chart_header_pulse")
     val dotAlpha by pulse.animateFloat(
@@ -264,6 +266,40 @@ fun LiveChartScreen(
                                 }
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val isRsiOnly = indicatorDisplayMode == IndicatorDisplayMode.RSI_ONLY
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        viewModel.setIndicatorDisplayMode(
+                                            if (isRsiOnly) IndicatorDisplayMode.ALL else IndicatorDisplayMode.RSI_ONLY
+                                        )
+                                    }
+                                    .testTag("chart_indicator_mode_chip"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isRsiOnly) EmeraldTealSoft else ObsidianBg,
+                                border = BorderStroke(1.dp, if (isRsiOnly) EmeraldTeal else BorderSubtle)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isRsiOnly) "المؤشر النشط: RSI فقط (اضغط لاستعادة الكل)" else "المؤشرات النشطة: الكل (EMA + MACD + RSI + ADX)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isRsiOnly) EmeraldTeal else TextSecondary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -320,7 +356,8 @@ fun LiveChartScreen(
                                 chartHeight = 290.dp,
                                 eagleEyeEnabled = if (sciFiViewModel != null) eagleEyeEnabled else null,
                                 darkPoolZones = if (sciFiViewModel != null && darkPoolZones.isNotEmpty()) darkPoolZones else null,
-                                onToggleEagleEye = sciFiViewModel?.let { vm -> { vm.toggleEagleEye() } }
+                                onToggleEagleEye = sciFiViewModel?.let { vm -> { vm.toggleEagleEye() } },
+                                indicatorDisplayMode = indicatorDisplayMode
                             )
                         }
                     } else {
@@ -343,7 +380,9 @@ fun LiveChartScreen(
                     item {
                         IndicatorsBreakdownCard(
                             signal = state.signal,
-                            recommendedLotSize = state.recommendedLotSize
+                            recommendedLotSize = state.recommendedLotSize,
+                            indicatorDisplayMode = indicatorDisplayMode,
+                            onRestoreAllIndicators = { viewModel.setIndicatorDisplayMode(IndicatorDisplayMode.ALL) }
                         )
                     }
                 }

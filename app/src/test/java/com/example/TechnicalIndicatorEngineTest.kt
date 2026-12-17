@@ -1,10 +1,12 @@
 package com.example
 
 import com.example.data.remote.NewsRepository
+import com.example.data.remote.TelegramRepository
 import com.example.domain.BotBrainContext
 import com.example.domain.TechnicalIndicatorEngine
 import com.example.model.Candle
 import com.example.model.EconomicNewsEvent
+import com.example.model.GatekeeperStatus
 import com.example.model.InstrumentCatalog
 import com.example.model.InstrumentCategory
 import com.example.model.MarketSentimentLevel
@@ -18,6 +20,7 @@ import com.example.model.SimulatedTradeStatus
 import com.example.model.Timeframe
 import com.example.ui.viewmodel.computeMarketSentiment
 import com.example.ui.viewmodel.evaluateSimulatedTradeTick
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -49,11 +52,13 @@ class TechnicalIndicatorEngineTest {
             timeframe = Timeframe.M15,
             candles = candles,
             targetRiskReward = 2.4,
-            atrStopMultiplier = 1.5
+            atrStopMultiplier = 1.5,
+            utcHourOverride = 13,
+            isWeekendOverride = false
         )
 
         assertEquals(SignalDirection.BULLISH, result.direction)
-        assertTrue(result.confidencePercent in 60..96)
+        assertTrue(result.confidencePercent in 60..98)
         assertTrue(result.takeProfit > result.entryPrice)
         assertTrue(result.entryPrice > result.stopLoss)
         assertEquals(2.4, result.riskRewardRatio, 0.15)
@@ -62,8 +67,10 @@ class TechnicalIndicatorEngineTest {
         assertTrue(result.indicators.adx14 > 20.0)
         assertTrue(result.indicators.fearGreedScore in 5..95)
         assertTrue(result.indicators.pivots.r1 > result.indicators.pivots.s1)
-        assertEquals(7, result.safetyFilters.size)
-        assertTrue(result.safetyPassedCount >= 5)
+        assertEquals(8, result.safetyFilters.size)
+        assertEquals(8, result.safetyPassedCount)
+        assertEquals(GatekeeperStatus.CLEAN_PASS, result.gatekeeperStatus)
+        assertFalse(result.isBlockedByGatekeepers)
     }
 
     @Test
@@ -89,7 +96,7 @@ class TechnicalIndicatorEngineTest {
         )
 
         assertEquals(SignalDirection.BEARISH, result.direction)
-        assertTrue(result.confidencePercent in 60..96)
+        assertTrue(result.confidencePercent in 60..98)
         assertTrue(result.stopLoss > result.entryPrice)
         assertTrue(result.entryPrice > result.takeProfit)
         assertEquals(2.4, result.riskRewardRatio, 0.15)
@@ -140,17 +147,19 @@ class TechnicalIndicatorEngineTest {
             optionalHigh = 2670.0,
             optionalLow = 2640.0,
             optionalPrevClose = 2648.0,
-            targetRiskReward = 2.4
+            targetRiskReward = 2.4,
+            utcHourOverride = 13,
+            isWeekendOverride = false
         )
         assertEquals(SignalDirection.BULLISH, pureResult.direction)
         assertTrue(pureResult.takeProfit > pureResult.entryPrice)
         assertTrue(pureResult.entryPrice > pureResult.stopLoss)
         assertEquals("سعر يدوي", pureResult.sourceBadge)
-        assertEquals(7, pureResult.safetyFilters.size)
+        assertEquals(8, pureResult.safetyFilters.size)
     }
 
     @Test
-    fun `seven safety filters evaluate session ADX RR two-candle and extremes accurately`() {
+    fun `eight gatekeeper filters allow 7to8of8 clean, 6of8 warning, 5of8 medium risk, weekends 24_7, and block at leq4of8`() {
         val candles = (0 until 100).map { i ->
             val base = 3800.0 + i * 1.2
             Candle(
@@ -162,28 +171,166 @@ class TechnicalIndicatorEngineTest {
                 volume = 1000.0
             )
         }
-        val inSession = engine.analyze(
+
+        // 8/8 CLEAN PASS (includes 5 core + 3 institutional/MTF/pulse filters)
+        val clean = engine.analyze(
             instrument = gold,
             timeframe = Timeframe.M15,
             candles = candles,
             targetRiskReward = 2.4,
-            utcHourOverride = 14 // London + NY overlap
+            utcHourOverride = 14, // London + NY overlap
+            isWeekendOverride = false
         )
-        assertEquals(7, inSession.safetyFilters.size)
-        assertTrue(inSession.safetyFilters.first { it.id == 3 }.passed) // R:R >= 1:1.5
-        assertTrue(inSession.safetyFilters.first { it.id == 4 }.passed) // ADX >= 15
-        assertTrue(inSession.safetyFilters.first { it.id == 5 }.passed) // London/NY Session
-        assertTrue(inSession.safetyFilters.first { it.id == 6 }.passed) // 2-Candle confirmation
+        assertEquals(8, clean.safetyFilters.size)
+        assertEquals(8, clean.safetyPassedCount)
+        assertEquals(GatekeeperStatus.CLEAN_PASS, clean.gatekeeperStatus)
+        assertFalse(clean.isBlockedByGatekeepers)
+        assertFalse(clean.isWeekendClosed)
+        assertTrue(clean.indicators.isM15Ema50Aligned)
+        assertEquals(
+            5,
+            engine.evaluateFiveCoreFilters(
+                direction = clean.direction,
+                actualRR = clean.riskRewardRatio,
+                indicators = clean.indicators,
+                candles = candles,
+                currentPrice = clean.currentPrice,
+                utcHourOverride = 14
+            ).size
+        )
 
-        val offSession = engine.analyze(
+        // 6/8 WARNING (off-session + R:R < 1.5 fails Filters #4 & #5)
+        val warningSix = engine.analyze(
             instrument = gold,
             timeframe = Timeframe.M15,
             candles = candles,
-            targetRiskReward = 1.2, // below 1.5
-            utcHourOverride = 3 // Asian off-hours (not London/NY)
+            targetRiskReward = 1.2,
+            utcHourOverride = 3, // Asian off-hours (Filter #4 fails)
+            isWeekendOverride = false
         )
-        assertFalse(offSession.safetyFilters.first { it.id == 3 }.passed)
-        assertFalse(offSession.safetyFilters.first { it.id == 5 }.passed)
+        assertEquals(6, warningSix.safetyPassedCount)
+        assertEquals(GatekeeperStatus.WARNING, warningSix.gatekeeperStatus)
+        assertFalse(warningSix.isBlockedByGatekeepers)
+        assertTrue(warningSix.summaryArabic.contains("6/8"))
+
+        // 5/8 MEDIUM RISK (off-session + R:R < 1.5 + small bearish counter-candle -> fails #3, #4, #5)
+        val lastBull = candles.last()
+        val counterLast = lastBull.copy(
+            open = lastBull.close + 0.3,
+            close = lastBull.close + 0.05,
+            high = lastBull.close + 0.4,
+            low = lastBull.close - 0.15
+        )
+        val mediumFive = engine.analyze(
+            instrument = gold,
+            timeframe = Timeframe.M15,
+            candles = candles.dropLast(1) + counterLast,
+            targetRiskReward = 1.2,
+            utcHourOverride = 3,
+            isWeekendOverride = false
+        )
+        assertEquals(5, mediumFive.safetyPassedCount)
+        assertEquals(GatekeeperStatus.MEDIUM_RISK, mediumFive.gatekeeperStatus)
+        assertFalse(mediumFive.isBlockedByGatekeepers)
+        assertTrue(mediumFive.summaryArabic.contains("مخاطرة متوسطة"))
+
+        // 4/8 BLOCKED (adds stop-hunt upper wick failing #2 alongside #3, #4, #5 -> 4/8 BLOCKED)
+        val stopHuntCounter = lastBull.copy(
+            open = lastBull.close + 0.3,
+            close = lastBull.close + 0.05,
+            high = lastBull.close + 3.8,
+            low = lastBull.close - 0.15
+        )
+        val blockedFour = engine.analyze(
+            instrument = gold,
+            timeframe = Timeframe.M15,
+            candles = candles.dropLast(1) + stopHuntCounter,
+            targetRiskReward = 1.2,
+            utcHourOverride = 3,
+            isWeekendOverride = false
+        )
+        assertTrue(blockedFour.safetyPassedCount <= 4)
+        assertEquals(GatekeeperStatus.BLOCKED, blockedFour.gatekeeperStatus)
+        assertTrue(blockedFour.isBlockedByGatekeepers)
+        assertTrue(blockedFour.summaryArabic.contains("الفلاتر غير مكتملة"))
+
+        // Weekend Filter REMOVED: Saturday/Sunday signals (and Crypto 24/7) remain OPEN!
+        val btc = InstrumentCatalog.all.first { it.symbol == "BTC/USD" }
+        val weekendCrypto = engine.analyze(
+            instrument = btc,
+            timeframe = Timeframe.M15,
+            candles = candles,
+            targetRiskReward = 2.4,
+            utcHourOverride = 14,
+            isWeekendOverride = true
+        )
+        assertFalse(weekendCrypto.isWeekendClosed)
+        assertEquals(8, weekendCrypto.safetyPassedCount)
+        assertEquals(GatekeeperStatus.CLEAN_PASS, weekendCrypto.gatekeeperStatus)
+        assertFalse(weekendCrypto.isBlockedByGatekeepers)
+
+        // Telegram Repository MUST refuse sending <=4/8 blocked signals
+        runBlocking {
+            val tg = TelegramRepository()
+            val blockedRes = tg.sendSignalAlert("dummy-token", "12345", blockedFour, 0.01)
+            assertTrue(blockedRes.isFailure)
+            assertTrue(blockedRes.exceptionOrNull()?.message?.contains("الفلاتر غير مكتملة") == true)
+        }
+    }
+
+    @Test
+    fun `relaxed candle filter passes small bullish candle without engulfing and adx threshold is 15`() {
+        val base = mutableListOf<Candle>()
+        var price = 3800.0
+        for (i in 0 until 60) {
+            val delta = if (i % 2 == 0) 2.2 else -1.3
+            val open = price
+            val close = open + delta
+            base += Candle(
+                datetime = "14:%02d".format(i % 60),
+                open = open,
+                high = maxOf(open, close) + 0.5,
+                low = minOf(open, close) - 0.5,
+                close = close,
+                volume = 1000.0
+            )
+            price = close
+        }
+        val prev = base.last()
+        // Tiny bullish candle inside previous bearish bar range (NOT engulfing)
+        val smallBull = Candle(
+            datetime = "15:00",
+            open = prev.close - 0.15,
+            high = prev.close + 0.20,
+            low = prev.close - 0.25,
+            close = prev.close + 0.05,
+            volume = 900.0
+        )
+        val res = engine.analyze(
+            instrument = gold,
+            timeframe = Timeframe.M15,
+            candles = base + smallBull,
+            targetRiskReward = 2.4,
+            utcHourOverride = 14
+        )
+        assertEquals(SignalDirection.BULLISH, res.direction)
+        assertTrue(res.safetyFilters.first { it.id == 3 }.passed)
+        assertEquals(8, res.safetyFilters.size)
+        assertEquals(8, res.safetyPassedCount)
+
+        // ADX 16.5 >= 15 should produce CALM sentiment (not CHOPPY) and "ADX ≥ 15" label
+        val calmWithAdx16 = res.copy(
+            confidencePercent = 76,
+            safetyPassedCount = 4,
+            indicators = res.indicators.copy(
+                adx14 = 16.5,
+                whaleDetected = false,
+                atr14 = 4.0,
+                fearGreedScore = 52
+            )
+        )
+        assertEquals(MarketSentimentLevel.CALM, computeMarketSentiment(calmWithAdx16))
+        assertTrue(res.indicators.adxLabelArabic.contains("15") || res.indicators.adx14 >= 15.0)
     }
 
     @Test
@@ -249,7 +396,7 @@ class TechnicalIndicatorEngineTest {
         assertEquals(SignalDirection.BULLISH, withWhale.direction)
         assertTrue(withWhale.confidencePercent >= withoutWhale.confidencePercent)
         assertTrue(withWhale.indicators.whaleDetected)
-        assertEquals(7, withWhale.safetyFilters.size)
+        assertEquals(8, withWhale.safetyFilters.size)
     }
 
     @Test
@@ -268,7 +415,7 @@ class TechnicalIndicatorEngineTest {
 
         assertEquals(SignalDirection.NEUTRAL, result.direction)
         assertEquals(SignalQuality.WAIT_RANGE, result.quality)
-        assertEquals(7, result.safetyFilters.size)
+        assertEquals(8, result.safetyFilters.size)
     }
 
     @Test
@@ -318,11 +465,11 @@ class TechnicalIndicatorEngineTest {
         assertEquals(SignalDirection.BULLISH, boosted.direction)
         assertTrue(boosted.confidencePercent >= 85)
         assertEquals(SignalQuality.HIGH_PROBABILITY, boosted.quality)
-        assertEquals(7, boosted.safetyFilters.size)
+        assertEquals(8, boosted.safetyFilters.size)
     }
 
     @Test
-    fun `punished bot state forces neutral wait while retaining seven safety filters`() {
+    fun `punished bot state forces neutral wait while retaining eight gatekeeper filters`() {
         val candles = (0 until 40).map { i ->
             val p = 3800.0 + i * 1.2
             Candle("10:%02d".format(i % 60), p - 0.4, p + 1.5, p - 0.8, p + 1.0, 1000.0)
@@ -335,7 +482,7 @@ class TechnicalIndicatorEngineTest {
         )
         assertEquals(SignalDirection.NEUTRAL, result.direction)
         assertEquals(SignalQuality.WAIT_RANGE, result.quality)
-        assertEquals(7, result.safetyFilters.size)
+        assertEquals(8, result.safetyFilters.size)
     }
 
     @Test
@@ -349,7 +496,7 @@ class TechnicalIndicatorEngineTest {
         val calmSignal = baseSignal.copy(
             direction = SignalDirection.BULLISH,
             confidencePercent = 76,
-            safetyPassedCount = 6,
+            safetyPassedCount = 5,
             indicators = baseSignal.indicators.copy(
                 whaleDetected = false,
                 adx14 = 24.0,

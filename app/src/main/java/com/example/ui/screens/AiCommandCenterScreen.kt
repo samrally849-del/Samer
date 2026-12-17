@@ -1,9 +1,5 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -83,7 +79,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,28 +91,31 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.BEAST_GREETING_ARABIC
-import com.example.data.audio.BeastVoiceCommand
-import com.example.data.audio.BeastVoiceRecognizerController
 import com.example.data.audio.CommandCenterAudioEngine
 import com.example.data.audio.buildBeastDetailedWhyExplanation
+import com.example.data.audio.buildBeastVoiceSignalSummary
+import com.example.ui.components.GlobalBeastAgentHandle
+import com.example.ui.components.GlobalBeastUiState
+import com.example.model.GatekeeperStatus
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import com.example.model.Timeframe
 import com.example.model.formatPrice
 import com.example.ui.components.AirplaneFlyoverEffect
 import com.example.ui.components.DeepMarketPowerSection
+import com.example.ui.components.GatekeeperBlockedNoticeCard
 import com.example.ui.components.GlowingConfidenceMeter
 import com.example.ui.components.MatrixDigitalRainBackground
+import com.example.ui.components.MediumRiskWarningBanner
+import com.example.ui.components.SovereignBeastMindCard
 import com.example.ui.components.TradeSimulatorCard
 import com.example.ui.theme.BearishContainer
 import com.example.ui.theme.BearishRed
@@ -142,7 +140,6 @@ import com.example.ui.viewmodel.SciFiViewModel
 import com.example.ui.viewmodel.SignalEngineViewModel
 import com.example.ui.viewmodel.SignalUiState
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -162,15 +159,10 @@ fun AiCommandCenterScreen(
     modifier: Modifier = Modifier,
     audioEngine: CommandCenterAudioEngine? = null,
     sciFiViewModel: SciFiViewModel? = null,
-    onNavigateToSettings: () -> Unit = {},
-    onNavigateToScanner: () -> Unit = {},
-    onNavigateToNews: () -> Unit = {},
-    onNavigateToCurrencyStrength: () -> Unit = {},
-    onNavigateToSafetyFilters: () -> Unit = {},
-    onNavigateToLiveChart: () -> Unit = {}
+    beastAgent: GlobalBeastAgentHandle? = null,
+    scrollRequest: Pair<Int, Int> = 0 to 0,
+    externalTerminalRunId: Int = 0
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     val selectedInstrument by viewModel.selectedInstrument.collectAsStateWithLifecycle()
@@ -188,6 +180,17 @@ fun AiCommandCenterScreen(
         ?: remember { mutableStateOf(null) }
     val smartMoneyPulse by sciFiViewModel?.smartMoneyPulse?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(null) }
+    val selfAwareness by sciFiViewModel?.selfAwarenessProfile?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(com.example.domain.BeastSelfAwarenessProfile()) }
+    val intuitionWarning by sciFiViewModel?.intuitionWarning?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(com.example.domain.IntuitionWarningState()) }
+    val evolutionState by sciFiViewModel?.evolutionState?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(com.example.domain.EvolutionState()) }
+    val nightVisionState by viewModel.nightVisionState.collectAsStateWithLifecycle()
+    val subconsciousMemories by sciFiViewModel?.subconsciousMemories?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptyList()) }
+    val subconsciousRecallReply by sciFiViewModel?.subconsciousRecallReply?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf("") }
     val isTimeLocked = sciFiPersisted.timeLockState.isLocked(nowMillis)
 
     var terminalRunId by remember { mutableIntStateOf(0) }
@@ -195,40 +198,24 @@ fun AiCommandCenterScreen(
     var isThinking by remember { mutableStateOf(false) }
     var showSidePanelOverlay by remember { mutableStateOf(false) }
     var airplaneTrigger by remember { mutableIntStateOf(1) }
-    var pendingVoiceAnnouncement by remember { mutableStateOf(false) }
 
-    // BEAST Hands-Free Assistant State
-    var isBeastListening by remember { mutableStateOf(false) }
-    var beastHandsFreeArmed by remember { mutableStateOf(false) }
-    var lastHeardTranscript by remember { mutableStateOf("") }
-    var beastReplyBubble by remember { mutableStateOf(BEAST_GREETING_ARABIC) }
-    var voiceAvailabilityMessage by remember { mutableStateOf<String?>(null) }
-    var showDetailedWhy by remember { mutableStateOf(false) }
-
-    var hasMicPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
+    val beastUi = beastAgent?.uiState ?: GlobalBeastUiState(replyBubble = BEAST_GREETING_ARABIC)
+    val showDetailedWhy = beastAgent?.showDetailedWhy ?: false
 
     fun speakBeast(text: String) {
-        beastReplyBubble = text
-        if (isSoundEnabled) {
+        if (beastAgent != null) {
+            beastAgent.speakBeast(text)
+        } else if (isSoundEnabled) {
             audioEngine?.speakArabic(text)
         }
     }
 
     fun speakSignalSummary(signal: SignalResult) {
-        val actionSpeech = when (signal.direction) {
-            SignalDirection.BULLISH -> "إشارة شراء"
-            SignalDirection.BEARISH -> "إشارة بيع"
-            SignalDirection.NEUTRAL -> "إشارة انتظار"
+        if (beastAgent != null) {
+            beastAgent.speakSignalSummary(signal)
+        } else {
+            speakBeast(buildBeastVoiceSignalSummary(signal))
         }
-        val spokenAsset = signal.instrument.arabicName.substringBefore('/').trim()
-        speakBeast("بيست ينصح بـ $actionSpeech على $spokenAsset، الثقة ${signal.confidencePercent} بالمئة")
     }
 
     fun triggerGenerateSignal(announce: Boolean = true) {
@@ -237,127 +224,29 @@ fun AiCommandCenterScreen(
             return
         }
         terminalRunId++
-        pendingVoiceAnnouncement = announce
+        beastAgent?.prepareVoiceSignalAnnouncement(announce)
         viewModel.refreshSignal(bypassNewsShield = true)
     }
 
-    fun executeBeastVoiceCommand(cmd: BeastVoiceCommand) {
-        when (cmd) {
-            BeastVoiceCommand.OpenHolographicDesk -> {
-                speakBeast("بيست تحت أمرك، جاري فتح مكتب ستارك الهولوغرافي")
-            }
-            BeastVoiceCommand.OpenThroneRoom -> {
-                speakBeast("بيست تحت أمرك، قاعة العرش جاهزة")
-            }
-            BeastVoiceCommand.OpenSciFiHub -> {
-                speakBeast("بيست تحت أمرك، جاري تجهيز غرفة المستقبل")
-            }
-            BeastVoiceCommand.OpenSettings -> {
-                speakBeast("بيست تحت أمرك، جاري فتح الإعدادات")
-                onNavigateToSettings()
-            }
-            BeastVoiceCommand.OpenScanner -> {
-                speakBeast("بيست تحت أمرك، جاري فتح الماسح")
-                onNavigateToScanner()
-            }
-            BeastVoiceCommand.OpenNews -> {
-                speakBeast("بيست تحت أمرك، جاري فتح الأخبار")
-                onNavigateToNews()
-            }
-            BeastVoiceCommand.OpenCurrencyStrength -> {
-                speakBeast("بيست تحت أمرك، جاري فتح قوة العملات")
-                onNavigateToCurrencyStrength()
-            }
-            BeastVoiceCommand.OpenSafetyFilters -> {
-                speakBeast("بيست تحت أمرك، جاري فتح فلاتر الأمان السبعة")
-                onNavigateToSafetyFilters()
-            }
-            BeastVoiceCommand.OpenLiveChart -> {
-                speakBeast("بيست تحت أمرك، جاري فتح الشارت والمؤشرات")
-                onNavigateToLiveChart()
-            }
-            is BeastVoiceCommand.AnalyzePair -> {
-                val targetSym = cmd.symbol ?: selectedInstrument.symbol
-                val targetTf = cmd.timeframe ?: selectedTimeframe
-                val assetArabic = com.example.model.InstrumentCatalog.findBySymbol(targetSym).arabicName.substringBefore('/').trim()
-                speakBeast("بيست تحت أمرك، جاري تحليل $assetArabic على فريم ${targetTf.arabicLabel}")
-                terminalRunId++
-                pendingVoiceAnnouncement = true
-                viewModel.analyzeByVoice(targetSym, targetTf)
-            }
-            BeastVoiceCommand.ScrollDown -> {
-                speakBeast("بيست تحت أمرك، تم النزول للأسفل")
-                coroutineScope.launch { listState.animateScrollBy(480f) }
-            }
-            BeastVoiceCommand.ScrollUp -> {
-                speakBeast("بيست تحت أمرك، تم الصعود للأعلى")
-                coroutineScope.launch { listState.animateScrollBy(-480f) }
-            }
-            BeastVoiceCommand.ExplainWhy -> {
-                showDetailedWhy = true
-                val active = (signalState as? SignalUiState.Success)?.signal
-                if (active != null) {
-                    speakBeast(buildBeastDetailedWhyExplanation(active))
-                } else {
-                    speakBeast("بيست ينتظر اكتمال التحليل الحالي لشرح السبب")
-                }
-            }
-            BeastVoiceCommand.SimulateTrade -> {
-                if (signalState is SignalUiState.Success) {
-                    viewModel.openSimulatedTrade()
-                    speakBeast("بيست فتح لك صفقة محاكاة افتراضية الآن")
-                } else {
-                    speakBeast("بيست يحتاج إشارة جاهزة قبل فتح المحاكاة")
-                }
-            }
-        }
-    }
-
-    val voiceController = remember(context) {
-        BeastVoiceRecognizerController(
-            context = context,
-            onCommandRecognized = { cmd, raw ->
-                lastHeardTranscript = raw
-                executeBeastVoiceCommand(cmd)
-            },
-            onTranscriptUpdate = { txt ->
-                lastHeardTranscript = txt
-            },
-            onListeningChanged = { listening ->
-                isBeastListening = listening
-            },
-            onAvailabilityError = { err ->
-                voiceAvailabilityMessage = err
-            }
-        )
-    }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted
-        if (granted) {
-            voiceAvailabilityMessage = null
-            voiceController.startContinuousListening()
-        } else {
-            voiceAvailabilityMessage = "يرجى السماح بصلاحية الميكروفون لتشغيل بيست بدون كبس."
-        }
-    }
-
     fun activateBeastHandsFree() {
-        if (!beastHandsFreeArmed) {
-            beastHandsFreeArmed = true
-        }
-        if (hasMicPermission) {
-            if (!isBeastListening) {
-                voiceController.startContinuousListening()
-            }
-        } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        beastAgent?.activateHandsFree()
+    }
+
+    // Sync external Beast voice triggers into live thinking terminal animation
+    LaunchedEffect(externalTerminalRunId) {
+        if (externalTerminalRunId > 0) {
+            terminalRunId++
         }
     }
 
-    // Greet user automatically when AI Command Center opens + fetch fresh market signal
+    // Global Beast voice scroll requests
+    LaunchedEffect(scrollRequest.first) {
+        if (scrollRequest.first > 0) {
+            listState.animateScrollBy(if (scrollRequest.second >= 0) 480f else -480f)
+        }
+    }
+
+    // Greet user when AI Command Center opens + fetch fresh market signal
     LaunchedEffect(Unit) {
         speakBeast(BEAST_GREETING_ARABIC)
         if (signalState !is SignalUiState.Success) {
@@ -365,7 +254,7 @@ fun AiCommandCenterScreen(
         }
     }
 
-    // Low cinematic drone hum in background + clean up voice recognizer on leave
+    // Low cinematic drone hum in background (never release global Beast recognizer here)
     DisposableEffect(isSoundEnabled, audioEngine) {
         if (isSoundEnabled) {
             audioEngine?.startAmbientHum()
@@ -374,7 +263,6 @@ fun AiCommandCenterScreen(
         }
         onDispose {
             audioEngine?.stopAmbientHum()
-            voiceController.release()
         }
     }
 
@@ -392,15 +280,6 @@ fun AiCommandCenterScreen(
             delay(260L)
             visibleSteps = 5
             isThinking = false
-        }
-    }
-
-    // Read generated signal aloud in Arabic once ready
-    LaunchedEffect(signalState, pendingVoiceAnnouncement, isThinking) {
-        val success = signalState as? SignalUiState.Success
-        if (pendingVoiceAnnouncement && !isThinking && success != null) {
-            pendingVoiceAnnouncement = false
-            speakSignalSummary(success.signal)
         }
     }
 
@@ -446,11 +325,15 @@ fun AiCommandCenterScreen(
                         showGuideToggle = !isWideLayout,
                         isThinking = isThinking || signalState is SignalUiState.Loading,
                         hasSpeakableSignal = activeSignal != null,
-                        isBeastListening = isBeastListening,
-                        beastHandsFreeArmed = beastHandsFreeArmed,
-                        beastReplyBubble = beastReplyBubble,
-                        lastHeardTranscript = lastHeardTranscript,
-                        voiceAvailabilityMessage = voiceAvailabilityMessage,
+                        isBeastListening = beastUi.isListening,
+                        isAppSpeaking = beastUi.isAppSpeaking,
+                        beastHandsFreeArmed = beastUi.handsFreeArmed,
+                        beastReplyBubble = beastUi.replyBubble.ifBlank { BEAST_GREETING_ARABIC },
+                        lastHeardTranscript = beastUi.lastHeardTranscript,
+                        voiceAvailabilityMessage = beastUi.voiceAvailabilityMessage,
+                        sentimentWarningMessage = beastUi.sentimentWarningMessage,
+                        onDismissSentimentWarning = { beastAgent?.dismissSentimentWarning?.invoke() },
+                        onTakeCareOfEverything = beastAgent?.runTakeCareOfEverything,
                         onActivateHandsFree = ::activateBeastHandsFree,
                         onSelectPair = { viewModel.selectPairBySymbol(it) },
                         onSelectTimeframe = { viewModel.onTimeframeSelected(it) },
@@ -459,6 +342,28 @@ fun AiCommandCenterScreen(
                         onToggleGuidePanel = { showSidePanelOverlay = true },
                         onReplayAirplane = { airplaneTrigger++ }
                     )
+                }
+
+                // Sovereign Beast Mind Card (Self-Awareness, Night Vision, Intuition, Evolution, 30-day Subconscious)
+                if (sciFiViewModel != null) {
+                    item {
+                        SovereignBeastMindCard(
+                            selfAwareness = selfAwareness,
+                            intuitionWarning = intuitionWarning,
+                            evolutionState = evolutionState,
+                            nightVisionState = nightVisionState,
+                            subconsciousMemories = subconsciousMemories,
+                            subconsciousRecallReply = subconsciousRecallReply,
+                            onSearchSubconscious = { q ->
+                                val reply = sciFiViewModel.searchSubconsciousMemory(q)
+                                speakBeast(reply)
+                            },
+                            onToggleNightVisionOverride = { force ->
+                                viewModel.setNightVisionOverride(force)
+                                sciFiViewModel.setNightVisionOverride(force)
+                            }
+                        )
+                    }
                 }
 
                 // Live Market Analysis Structured Card (التحليل الحي)
@@ -471,8 +376,9 @@ fun AiCommandCenterScreen(
                     }
                 }
 
-                // 3 Deep Market Power Features inside BEAST Command Center
-                if (multiDimPrediction != null || kineticMatch != null || smartMoneyPulse != null) {
+                // 3 Deep Market Power Features inside BEAST Command Center (hidden when blocked by 8 Gatekeepers)
+                val activeUnblockedSignal = (signalState as? SignalUiState.Success)?.signal?.takeIf { !it.isBlockedByGatekeepers }
+                if (activeUnblockedSignal != null && (multiDimPrediction != null || kineticMatch != null || smartMoneyPulse != null)) {
                     item {
                         DeepMarketPowerSection(
                             prediction = multiDimPrediction,
@@ -483,14 +389,13 @@ fun AiCommandCenterScreen(
                     }
                 }
 
-                // Glowing Circular Confidence Meter + 360° Radar
+                // Glowing Circular Confidence Meter + 360° Radar (hidden when blocked)
                 item {
-                    val successState = signalState as? SignalUiState.Success
-                    if (successState != null) {
+                    if (activeUnblockedSignal != null) {
                         GlowingConfidenceMeter(
-                            confidencePercent = successState.signal.confidencePercent,
-                            direction = successState.signal.direction,
-                            whaleDetected = successState.signal.indicators.whaleDetected
+                            confidencePercent = activeUnblockedSignal.confidencePercent,
+                            direction = activeUnblockedSignal.direction,
+                            whaleDetected = activeUnblockedSignal.indicators.whaleDetected
                         )
                     }
                 }
@@ -509,19 +414,28 @@ fun AiCommandCenterScreen(
 
                 // 2. Live Trade Simulator
                 item {
+                    val activeSig = (signalState as? SignalUiState.Success)?.signal
+                    val simAllowed = activeSig != null && !activeSig.isBlockedByGatekeepers && !isTimeLocked
                     TradeSimulatorCard(
                         simulatedTrade = simulatedTrade,
-                        hasActiveSignal = signalState is SignalUiState.Success && !isTimeLocked,
+                        hasActiveSignal = simAllowed,
                         onSimulateTrade = {
                             if (isTimeLocked) {
                                 speakBeast("بيست يحميك: خذ استراحة، السوق لا يهرب")
+                            } else if (activeSig == null || activeSig.isBlockedByGatekeepers) {
+                                speakBeast("⏸️ السوق مغلق أو الفلاتر غير مكتملة")
                             } else {
                                 viewModel.openSimulatedTrade()
                                 speakBeast("بيست فتح لك صفقة محاكاة افتراضية الآن")
                             }
                         },
                         onRefreshTick = { viewModel.refreshSimulatedTradeTick() },
-                        onCloseTrade = { viewModel.closeSimulatedTrade() }
+                        onCloseTrade = { viewModel.closeSimulatedTrade() },
+                        onCloseHalfProfit = {
+                            viewModel.closeHalfSimulatedTrade()
+                            speakBeast("حاضر يا ملك، تم إغلاق نصف الصفقة وتأمين نقطة الدخول.")
+                        },
+                        onDismissHalfPrompt = { viewModel.dismissHalfClosePrompt() }
                     )
                 }
 
@@ -543,16 +457,17 @@ fun AiCommandCenterScreen(
                     }
                 }
 
-                // 3. Why This Decision? + Interactive "لماذا؟ (Why?)" Detailed Breakdown Button
+                // 3. Why This Decision? — ONLY shown when 8 Gatekeepers allow signal
                 item {
                     val successState = signalState as? SignalUiState.Success
-                    if (successState != null) {
+                    if (successState != null && !successState.signal.isBlockedByGatekeepers) {
                         WhyThisDecisionCard(
                             signal = successState.signal,
                             expanded = showDetailedWhy,
                             onToggleWhy = {
-                                showDetailedWhy = !showDetailedWhy
-                                if (showDetailedWhy) {
+                                val nextExpanded = !showDetailedWhy
+                                beastAgent?.onSetShowDetailedWhy?.invoke(nextExpanded)
+                                if (nextExpanded) {
                                     speakBeast(buildBeastDetailedWhyExplanation(successState.signal))
                                 }
                             }
@@ -677,10 +592,14 @@ private fun CommandCenterHeaderCard(
     isThinking: Boolean,
     hasSpeakableSignal: Boolean,
     isBeastListening: Boolean,
+    isAppSpeaking: Boolean,
     beastHandsFreeArmed: Boolean,
     beastReplyBubble: String,
     lastHeardTranscript: String,
     voiceAvailabilityMessage: String?,
+    sentimentWarningMessage: String?,
+    onDismissSentimentWarning: () -> Unit,
+    onTakeCareOfEverything: (() -> Unit)?,
     onActivateHandsFree: () -> Unit,
     onSelectPair: (String) -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
@@ -851,12 +770,13 @@ private fun CommandCenterHeaderCard(
                             )
                             Text(
                                 text = when {
+                                    isAppSpeaking -> "🔇 الميكروفون مكتوم مؤقتاً أثناء نطق بيست (حماية من الصدى 2ث)"
                                     isBeastListening -> "🎙️ بيست يستمع الآن باستمرار (بدون كبس)..."
                                     voiceAvailabilityMessage != null -> "🎙️ بيست جاهز (الميكروفون غير متاح هنا)"
                                     else -> "🎙️ اضغط في أي مكان لتفعيل الاستماع المستمر"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (isBeastListening) BullishGreen else GoldAccent,
+                                color = if (isAppSpeaking) NeutralAmber else if (isBeastListening) BullishGreen else GoldAccent,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -888,6 +808,26 @@ private fun CommandCenterHeaderCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = TextMuted
                         )
+                    }
+                    if (!sentimentWarningMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = NeutralContainer,
+                            border = BorderStroke(1.dp, NeutralAmber),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .clickable { onDismissSentimentWarning() }
+                                .testTag("command_center_sentiment_banner")
+                        ) {
+                            Text(
+                                text = "🪞 مرآة المشاعر: $sentimentWarningMessage",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeutralAmber,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -952,28 +892,59 @@ private fun CommandCenterHeaderCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Button(
-                onClick = onGenerateSignal,
-                colors = ButtonDefaults.buttonColors(containerColor = EmeraldTeal),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("ai_generate_signal_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = null,
-                    tint = ObsidianBg,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (isThinking) "بيست يحلل السوق الآن..." else "توليد إشارة جديدة",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ObsidianBg,
-                    fontWeight = FontWeight.Bold
-                )
+                Button(
+                    onClick = onGenerateSignal,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldTeal),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1.2f)
+                        .heightIn(min = 52.dp)
+                        .testTag("ai_generate_signal_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = ObsidianBg,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isThinking) "بيست يحلل..." else "توليد إشارة",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ObsidianBg,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (onTakeCareOfEverything != null) {
+                    OutlinedButton(
+                        onClick = onTakeCareOfEverything,
+                        border = BorderStroke(1.2.dp, GoldAccent),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("ai_take_care_of_everything_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = GoldAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "اهتم بكل شيء",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = GoldAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }
@@ -981,21 +952,14 @@ private fun CommandCenterHeaderCard(
 
 @Composable
 private fun LiveMarketAnalysisCard(signal: SignalResult) {
-    val directionWord = when (signal.direction) {
-        SignalDirection.BULLISH -> "صاعد"
-        SignalDirection.BEARISH -> "هابط"
-        SignalDirection.NEUTRAL -> "متذبذب"
+    val isBlocked = signal.isBlockedByGatekeepers
+    val accent = when {
+        isBlocked -> NeutralAmber
+        signal.direction == SignalDirection.BULLISH -> BullishGreen
+        signal.direction == SignalDirection.BEARISH -> BearishRed
+        else -> NeutralAmber
     }
-    val recommendationWord = when (signal.direction) {
-        SignalDirection.BULLISH -> "شراء"
-        SignalDirection.BEARISH -> "بيع"
-        SignalDirection.NEUTRAL -> "انتظار"
-    }
-    val accent = when (signal.direction) {
-        SignalDirection.BULLISH -> BullishGreen
-        SignalDirection.BEARISH -> BearishRed
-        SignalDirection.NEUTRAL -> NeutralAmber
-    }
+    val totalFilters = signal.safetyFilters.size.coerceAtLeast(5)
 
     Surface(
         modifier = Modifier
@@ -1015,41 +979,68 @@ private fun LiveMarketAnalysisCard(signal: SignalResult) {
                 color = EmeraldTeal,
                 fontWeight = FontWeight.Bold
             )
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ObsidianBg,
-                border = BorderStroke(1.dp, BorderSubtle)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            if (isBlocked) {
+                GatekeeperBlockedNoticeCard(
+                    isWeekendClosed = false,
+                    passedCount = signal.safetyPassedCount,
+                    totalCount = totalFilters
+                )
+            } else {
+                if (signal.gatekeeperStatus == GatekeeperStatus.WARNING ||
+                    signal.gatekeeperStatus == GatekeeperStatus.MEDIUM_RISK
                 ) {
-                    Text(
-                        text = "📊 التحليل الحالي: ${signal.instrument.symbol} على فريم ${signal.timeframe.shortLabel}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold
+                    MediumRiskWarningBanner(
+                        passedCount = signal.safetyPassedCount,
+                        totalCount = totalFilters,
+                        gatekeeperStatus = signal.gatekeeperStatus
                     )
-                    Text(
-                        text = "📈 الاتجاه: $directionWord",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = accent,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "🛡️ حالة الفلاتر: ${signal.safetyPassedCount}/7 ناجحة",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = GoldAccent,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "🎯 التوصية: $recommendationWord (${signal.confidencePercent}%)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = accent,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                }
+                val directionWord = when (signal.direction) {
+                    SignalDirection.BULLISH -> "صاعد"
+                    SignalDirection.BEARISH -> "هابط"
+                    SignalDirection.NEUTRAL -> "متذبذب"
+                }
+                val recommendationWord = when (signal.direction) {
+                    SignalDirection.BULLISH -> "شراء"
+                    SignalDirection.BEARISH -> "بيع"
+                    SignalDirection.NEUTRAL -> "انتظار"
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianBg,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "📊 التحليل الحالي: ${signal.instrument.symbol} على فريم ${signal.timeframe.shortLabel}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "📈 الاتجاه: $directionWord",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = accent,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "🛡️ حالة الفلاتر: ${signal.safetyPassedCount}/$totalFilters ناجحة",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GoldAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "🎯 التوصية: $recommendationWord (${signal.confidencePercent}%)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = accent,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             }
         }
@@ -1088,29 +1079,35 @@ private fun LiveThinkingTerminalCard(
                 if (visibleSteps >= 2) {
                     val rsiTxt = String.format(Locale.US, "%.1f", ind.rsi14)
                     val adxTxt = String.format(Locale.US, "%.1f", ind.adx14)
-                    val ema200Txt = formatPrice(ind.ema200, d)
-                    out.add("🧮 Calculating RSI ($rsiTxt), ADX ($adxTxt), EMA 200 ($ema200Txt)..." to EmeraldTeal)
+                    val ema50M15Txt = formatPrice(ind.ema50M15, d)
+                    out.add("🧮 Calculating RSI ($rsiTxt), ADX ($adxTxt ≥ 15), EMA 50 15m ($ema50M15Txt)..." to EmeraldTeal)
                 }
                 if (visibleSteps >= 3) {
-                    val f1 = if (sig.safetyFilters.firstOrNull { it.id == 1 }?.passed == true) "✅" else "⚠️"
-                    val f2 = if (sig.safetyFilters.firstOrNull { it.id == 2 }?.passed == true) "✅" else "⚠️"
-                    val f6 = if (sig.safetyFilters.firstOrNull { it.id == 6 }?.passed == true) "✅" else "⚠️"
-                    out.add("🛡️ Checking Golden Filters: Fake-out $f1, Stop Hunt $f2, Strong Candle $f6 (${sig.safetyPassedCount}/7)" to GoldAccent)
+                    val f1 = if (sig.safetyFilters.firstOrNull { it.id == 1 }?.passed == true) "✅" else "❌"
+                    val f2 = if (sig.safetyFilters.firstOrNull { it.id == 2 }?.passed == true) "✅" else "❌"
+                    val f3 = if (sig.safetyFilters.firstOrNull { it.id == 3 }?.passed == true) "✅" else "❌"
+                    val tot = sig.safetyFilters.size.coerceAtLeast(5)
+                    out.add("🛡️ Checking 5 Core Filters: Fake-out $f1, Stop Hunt $f2, Candle $f3 (${sig.safetyPassedCount}/$tot)" to GoldAccent)
                 }
                 if (visibleSteps >= 4) {
-                    val actionLabel = when (sig.direction) {
-                        SignalDirection.BULLISH -> "BUY (شراء)"
-                        SignalDirection.BEARISH -> "SELL (بيع)"
-                        SignalDirection.NEUTRAL -> "WAIT (انتظار)"
+                    if (sig.isBlockedByGatekeepers) {
+                        val tot = sig.safetyFilters.size.coerceAtLeast(5)
+                        out.add("⏸️ الفلاتر غير مكتملة (${sig.safetyPassedCount}/$tot)" to BearishRed)
+                    } else {
+                        val actionLabel = when (sig.direction) {
+                            SignalDirection.BULLISH -> "BUY (شراء)"
+                            SignalDirection.BEARISH -> "SELL (بيع)"
+                            SignalDirection.NEUTRAL -> "WAIT (انتظار)"
+                        }
+                        val decColor = when (sig.direction) {
+                            SignalDirection.BULLISH -> BullishGreen
+                            SignalDirection.BEARISH -> BearishRed
+                            SignalDirection.NEUTRAL -> NeutralAmber
+                        }
+                        out.add("🎯 Decision: $actionLabel with ${sig.confidencePercent}% confidence." to decColor)
                     }
-                    val decColor = when (sig.direction) {
-                        SignalDirection.BULLISH -> BullishGreen
-                        SignalDirection.BEARISH -> BearishRed
-                        SignalDirection.NEUTRAL -> NeutralAmber
-                    }
-                    out.add("🎯 Decision: $actionLabel with ${sig.confidencePercent}% confidence." to decColor)
                 }
-                if (visibleSteps >= 5) {
+                if (visibleSteps >= 5 && !sig.isBlockedByGatekeepers) {
                     val tp = formatPrice(sig.takeProfit, d)
                     val sl = formatPrice(sig.stopLoss, d)
                     val lot = String.format(Locale.US, "%.2f", signalState.recommendedLotSize)
@@ -1119,7 +1116,7 @@ private fun LiveThinkingTerminalCard(
             }
             SignalUiState.Loading -> {
                 if (visibleSteps >= 2) {
-                    out.add("🧮 Calculating RSI, ADX, EMA 200..." to EmeraldTeal)
+                    out.add("🧮 Calculating RSI, ADX ≥ 15, EMA 50 (15m)..." to EmeraldTeal)
                 }
                 if (visibleSteps >= 3) {
                     out.add("🛡️ Checking Golden Filters & multi-timeframe flow..." to GoldAccent)
@@ -1220,8 +1217,8 @@ private fun WhyThisDecisionCard(
     val ind = signal.indicators
     val ema200Relation = if (signal.currentPrice >= ind.ema200) "صاعد أعلى EMA 200" else "هابط أسفل EMA 200"
     val emaTrend = if (ind.ema20 >= ind.ema50) "اتجاه المتوسطات صاعد" else "اتجاه المتوسطات هابط"
-    val candleStrong = signal.safetyFilters.firstOrNull { it.id == 6 }?.passed == true
-    val candleDesc = if (candleStrong) "وإغلاق الشموع على فريم ${signal.timeframe.shortLabel} قوي ومؤكد" else "مع مراقبة إغلاق الشمعة الحالية على فريم ${signal.timeframe.shortLabel}"
+    val candleStrong = signal.safetyFilters.firstOrNull { it.id == 3 }?.passed == true
+    val candleDesc = if (candleStrong) "وإغلاق شمعة الابتلاع على فريم ${signal.timeframe.shortLabel} قوي ومؤكد" else "مع مراقبة إغلاق الشمعة الحالية على فريم ${signal.timeframe.shortLabel}"
 
     val reasonSentence = when (signal.direction) {
         SignalDirection.BULLISH ->
@@ -1229,7 +1226,7 @@ private fun WhyThisDecisionCard(
         SignalDirection.BEARISH ->
             "اختار بيست البيع (SELL) لأن $emaTrend، ومؤشر EMA 200 ($ema200Relation)، ومؤشر ADX عند ${String.format(Locale.US, "%.1f", ind.adx14)} $candleDesc."
         SignalDirection.NEUTRAL ->
-            "نصح بيست بالانتظار (WAIT) لأن الزخم متوازن حالياً ($ema200Relation) ويفضل انتظار تأكيد أوضح من فلاتر الأمان السبعة."
+            "نصح بيست بالانتظار (WAIT) لأن الزخم متوازن حالياً ($ema200Relation) ويفضل انتظار تأكيد أوضح من الحراس الثمانية."
     }
 
     val detailedBreakdown = remember(signal, expanded) {
@@ -1332,20 +1329,20 @@ private fun WhyThisDecisionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ReasonMetricChip(
-                    title = "EMA 200",
-                    value = formatPrice(ind.ema200, signal.instrument.decimals),
+                    title = "EMA 50 (15m)",
+                    value = formatPrice(ind.ema50M15, signal.instrument.decimals),
                     accent = accent,
                     modifier = Modifier.weight(1f)
                 )
                 ReasonMetricChip(
-                    title = "ADX",
+                    title = "ADX (≥ 15)",
                     value = String.format(Locale.US, "%.1f", ind.adx14),
                     accent = EmeraldTeal,
                     modifier = Modifier.weight(1f)
                 )
                 ReasonMetricChip(
                     title = "الفلاتر",
-                    value = "${signal.safetyPassedCount}/7",
+                    value = "${signal.safetyPassedCount}/${signal.safetyFilters.size.coerceAtLeast(5)}",
                     accent = GoldAccent,
                     modifier = Modifier.weight(1f)
                 )
@@ -1388,7 +1385,7 @@ private fun AppFeaturesSidePanel(
 ) {
     val features = remember {
         listOf(
-            "7 فلاتر ذهبية (Golden Filters)" to "فحص الاختراق الكاذب، صائد السيولة، العائد، ADX، الجلسة، شمعتين، والخوف والطمع.",
+            "5 فلاتر مرنة (5 Core Filters)" to "ماسح الاختراق الكاذب، صائد السيولة، شمعة الاتجاه (صاعدة/هابطة)، الجلسة، والعائد ≥ 1:1.5 — مع السماح بـ 4/5 (تنبيه) و3/5 (مخاطرة متوسطة)، وتوافق EMA 50 (15m) وADX ≥ 15.",
             "البث التلقائي (Auto-Pilot)" to "تحديث آلي مستمر للشموع والأسعار لحظة بلحظة.",
             "تنبيهات تيليجرام (Telegram Alerts)" to "إرسال الإشارة والهدف ووقف الخسارة واللوت إلى قناتك فوراً.",
             "درع الأخبار 30 دقيقة (News Shield)" to "تحذير وتأمين قبل وبعد الأخبار الاقتصادية عالية التأثير بـ 30 دقيقة.",

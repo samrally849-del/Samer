@@ -9,6 +9,10 @@
       twelveDataApiKey: '',
       derivAppId: '1089',
       derivApiToken: '',
+      derivAccountMode: 'DEMO',
+      scalperStakeUsd: 1.0,
+      swingStakeUsd: 5.0,
+      botDerivSymbol: 'R_100',
       preferFreeLiveFeed: false,
       targetRiskReward: 2.4,
       atrStopMultiplier: 1.5,
@@ -16,7 +20,10 @@
       telegramChatId: '',
       accountBalanceUsd: 200,
       riskPercent: 1.0,
-      newsShieldEnabled: true
+      newsShieldEnabled: true,
+      externalTtsProvider: 'AUTO',
+      externalTtsApiKey: '',
+      voiceLocale: 'ar-SA'
     };
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -103,7 +110,7 @@
         isUser: false,
         text: [
           'أهلاً بك في شات التحليل الداخلي (BEAST Engine) 🛡️',
-          'أعمل حصرياً على محرك المؤشرات الداخلي والفلاتر السبعة الذهبية بدون أي واجهات ذكاء خارجية.',
+          'أعمل حصرياً على محرك المؤشرات الداخلي والفلاتر الخمسة المرنة (24/7) بدون أي واجهات ذكاء خارجية.',
           '',
           'جرّب كتابة أو نطق:',
           '• حلل الذهب 15 دقيقة',
@@ -159,7 +166,7 @@
     );
     let stateKey = 'DISCIPLINED';
     let stateArabic = 'منضبط ومستقر 🟢';
-    let warningArabic = 'توأمك الرقمي مطمئن: أسلوبك الحالي متزن وتنضبط لقواعد الفلاتر السبعة.';
+    let warningArabic = 'توأمك الرقمي مطمئن: أسلوبك الحالي متزن وتنضبط لقواعد الفلاتر الخمسة.';
     let coachingTipArabic = 'استمر بتوثيق أفضل صفقاتك في خزانة الأسرار.';
     if ((sciFi.consecutiveLosses || 0) >= 2 || riskScore >= 65) {
       stateKey = 'EMOTIONAL';
@@ -170,7 +177,7 @@
       stateKey = 'CAUTIOUS';
       stateArabic = 'متوتر قليلاً — التزم بالخطة 🟡';
       warningArabic = `توأمك الرقمي يراقبك: التزم بنسبة مخاطرة ثابتة (${Number(riskPercent).toFixed(1)}%).`;
-      coachingTipArabic = 'ركز فقط على صفقات بثقة 80%+ وتوافق 5/7 فلاتر.';
+      coachingTipArabic = 'ركز فقط على صفقات بثقة 80%+ وتوافق 4/5 أو 5/5 فلاتر.';
     }
     return {
       stateKey,
@@ -187,7 +194,8 @@
   const storedSciFi = loadSciFiStorage();
 
   const state = {
-    route: 'holographic_desk',
+    route: 'signal_engine',
+    routeHistory: [],
     catalog: { instruments: [], timeframes: [], categories: [] },
     selectedSymbol: 'XAU/USD',
     selectedTimeframe: '1h',
@@ -223,10 +231,24 @@
     simulatedTrade: null,
     isSoundEnabled: true,
     beastListening: false,
-    beastReplyBubble: window.SamerEffects.STARK_DESK_GREETING_ARABIC || window.SamerEffects.BEAST_GREETING_ARABIC,
+    beastHandsFreeArmed: false,
+    beastSpeaking: false,
+    beastContext: {
+      lastSymbol: 'XAU/USD',
+      lastTimeframe: '1h',
+      currentRoute: 'signal_engine',
+      currentScreenLabelArabic: 'المحلل ومحرك الإشارات',
+      routeHistory: [],
+      recentCommands: [],
+      pendingOptionOne: null,
+      pendingOptionTwo: null
+    },
+    pendingFollowUpTopic: null,
+    beastReplyBubble: window.SamerEffects.BEAST_GREETING_ARABIC,
+    beastSentimentWarning: null,
+    autonomousBriefingRunning: false,
     lastHeardTranscript: '',
     voiceError: null,
-    selectedHoloFilterId: null,
     showDetailedWhy: false,
     chatMessages: loadChatStorage() || buildInitialChatWelcome(),
     chatAnalyzing: false,
@@ -237,12 +259,27 @@
     settings: loadStoredSettings(),
     testProviderMsg: null,
     testTelegramMsg: null,
+    bot: {
+      settings: { accountMode: 'DEMO', scalperStakeUsd: 1.0, swingStakeUsd: 5.0, derivSymbol: 'R_100', autonomousModeEnabled: false },
+      symbols: [],
+      accountInfo: null,
+      accountMessage: '',
+      autonomousModeEnabled: false,
+      dailyLossGuard: { isHalted: false, lossPercentOfBalance: 0, statusDetailArabic: 'خسارة اليوم 0.0% من حد 5%' },
+      winStreakScaling: { consecutiveWins: 0, multiplier: 1.0, isBoostActive: false, summaryArabic: '' },
+      lessons: [],
+      tradeLogFilter: 'ALL',
+      agents: { scalper: null, swing: null, autonomous: null },
+      stats: { scalper: {}, swing: {}, autonomous: {} },
+      trades: []
+    },
     sciFi: {
       ...storedSciFi,
       hasVaultPin: Boolean(storedSciFi.vaultPinHash),
       vaultUnlocked: false,
       vaultError: '',
       heatmapTiles: [],
+      isScannerWeekendClosed: false,
       whaleNodes: [],
       floorFeeds: {},
       floorNews: [],
@@ -385,6 +422,15 @@
     };
   }
 
+  function isGatekeeperBlockedSignal(sig) {
+    if (!sig) return false;
+    return Boolean(
+      sig.isBlockedByGatekeepers ||
+      sig.gatekeeperStatus === 'BLOCKED' ||
+      (sig.safetyPassedCount ?? 0) <= 2
+    );
+  }
+
   function applySignalPayload(data, { isSilent = false, announceVoice = false, brokerRefOverride = null } = {}) {
     state.signal = data.signal;
     if (brokerRefOverride != null) {
@@ -422,10 +468,11 @@
 
     const priceGuard = actions.getPriceAccuracyCheck(data.signal);
 
-    // 90%+ Glitch & Shake Shock Effect (suppressed when blocked by > 0.1% mismatch)
+    // 90%+ Glitch & Shake Shock Effect (suppressed when blocked by > 0.1% mismatch OR 8 Gatekeepers)
     const sig = data.signal;
+    const gateBlocked = isGatekeeperBlockedSignal(sig);
     const signature = `${sig.instrument.symbol}_${sig.timeframe.shortLabel}_${sig.direction}_${sig.confidencePercent}`;
-    if (!priceGuard.isBlocked && sig.confidencePercent >= 90 && sig.direction !== 'NEUTRAL') {
+    if (!priceGuard.isBlocked && !gateBlocked && sig.confidencePercent >= 90 && sig.direction !== 'NEUTRAL') {
       if (!isSilent || signature !== state.lastShockSignature) {
         state.lastShockSignature = signature;
         window.SamerEffects.triggerShockEffect();
@@ -434,7 +481,7 @@
       state.lastShockSignature = '';
     }
 
-    // Prophecy Log auto-append & evaluation
+    // Prophecy Log auto-append & evaluation (only log signals passing 8 Gatekeepers)
     let propChanged = false;
     state.sciFi.prophecies = (state.sciFi.prophecies || []).map((p) => {
       if (p.status !== 'PENDING' || p.symbol !== sig.instrument.symbol) return p;
@@ -449,7 +496,7 @@
       if (st !== p.status) propChanged = true;
       return { ...p, status: st };
     });
-    if (sig.direction !== 'NEUTRAL' && signature !== state._lastPropSig) {
+    if (!gateBlocked && sig.direction !== 'NEUTRAL' && signature !== state._lastPropSig) {
       state._lastPropSig = signature;
       state.sciFi.prophecies.unshift({
         id: Date.now(),
@@ -497,12 +544,26 @@
       saveSciFiStorage(state.sciFi);
     }
 
+    state.beastContext = {
+      ...state.beastContext,
+      lastSymbol: sig.instrument.symbol,
+      lastTimeframe: sig.timeframe?.shortLabel || state.selectedTimeframe
+    };
+
     if (announceVoice && state.isSoundEnabled) {
-      if (priceGuard.isBlocked) {
+      if (state.pendingFollowUpTopic) {
+        const topic = state.pendingFollowUpTopic;
+        state.pendingFollowUpTopic = null;
+        speakBeast(window.SamerEffects.buildBeastFollowUpReply(topic, sig));
+      } else if (priceGuard.isBlocked) {
         speakBeast(priceGuard.warningMessage);
       } else {
         speakSignal(sig);
       }
+    } else if (state.pendingFollowUpTopic) {
+      const topic = state.pendingFollowUpTopic;
+      state.pendingFollowUpTopic = null;
+      speakBeast(window.SamerEffects.buildBeastFollowUpReply(topic, sig));
     }
 
     if (!priceGuard.isBlocked) {
@@ -520,6 +581,12 @@
 
   function speakSignal(sig) {
     if (!sig || !state.isSoundEnabled) return;
+    if (isGatekeeperBlockedSignal(sig)) {
+      speakBeast(
+        `الفلاتر غير مكتملة حالياً، نجح ${sig.safetyPassedCount ?? 0} من 5 فقط، ويلزم 3 فلاتر على الأقل.`
+      );
+      return;
+    }
     const actionSpeech =
       sig.direction === 'BULLISH' ? 'إشارة شراء' : sig.direction === 'BEARISH' ? 'إشارة بيع' : 'إشارة انتظار';
     const assetName = (sig.instrument.arabicName || sig.instrument.symbol).split('/')[0].trim();
@@ -528,8 +595,14 @@
     const entry = Number(sig.entryPrice).toFixed(dec);
     const sl = Number(sig.stopLoss).toFixed(dec);
     const tp = Number(sig.takeProfit).toFixed(dec);
+    const riskPrefix =
+      sig.gatekeeperStatus === 'MEDIUM_RISK' || sig.safetyPassedCount === 3
+        ? 'تنبيه مخاطرة متوسطة. '
+        : sig.gatekeeperStatus === 'WARNING' || sig.safetyPassedCount === 4
+        ? 'تنبيه فلاتر: نجح 4 من 5. '
+        : '';
     speakBeast(
-      `تحليل ${assetName} على فريم ${tfName}: ${actionSpeech}، الثقة ${sig.confidencePercent} بالمئة. الدخول ${entry}، الوقف ${sl}، والهدف ${tp}.`
+      `${riskPrefix}تحليل ${assetName} على فريم ${tfName}: ${actionSpeech}، الثقة ${sig.confidencePercent} بالمئة. الدخول ${entry}، الوقف ${sl}، والهدف ${tp}.`
     );
   }
 
@@ -600,9 +673,66 @@
     }
   }
 
+  const WEB_ROUTE_LABELS = {
+    signal_engine: 'المحلل ومحرك الإشارات',
+    multi_agent_bot: 'بوت Deriv المتعدد',
+    throne_room: 'قاعة العرش',
+    live_chart: 'الشارت والمؤشرات',
+    currency_strength: 'قوة العملات',
+    news_impact: 'تأثير الأخبار',
+    safety_filters: 'لوحة الفلاتر الخمسة',
+    ai_command_center: 'مركز القيادة (بيست)',
+    chat: 'الدردشة الذكية',
+    scifi_hub: 'غرفة المستقبل',
+    chart_analyzer: 'محلل الشارت',
+    settings: 'الإعدادات',
+    the_oracle: 'البصيرة (خريطة الاحتمالات)',
+    whale_map_3d: 'خريطة الحيتان',
+    market_heatmap: 'خريطة الحرارة',
+    trading_floor: 'طابق التداول',
+    prophecy_log: 'سجل النبوءات',
+    the_vault: 'خزانة الأسرار',
+    news_hunter: 'صياد الأخبار',
+    the_dream: 'منظار الحلم',
+    digital_twin: 'التوأم الرقمي',
+    time_lock: 'قفل الحماية الزمني'
+  };
+
+  function getRouteLabelArabic(route) {
+    return WEB_ROUTE_LABELS[route] || 'المحلل ومحرك الإشارات';
+  }
+
+  function recordBeastMemory(rawTranscript, commandNameArabic, { symbol = null, timeframe = null, route = null } = {}) {
+    const entry = {
+      rawTranscript: String(rawTranscript || commandNameArabic || ''),
+      commandNameArabic,
+      symbol,
+      timeframe,
+      route
+    };
+    state.beastContext = {
+      ...state.beastContext,
+      lastSymbol: symbol || state.beastContext.lastSymbol,
+      lastTimeframe: timeframe || state.beastContext.lastTimeframe,
+      recentCommands: [entry, ...(state.beastContext.recentCommands || [])].slice(0, 3),
+      pendingOptionOne: null,
+      pendingOptionTwo: null
+    };
+  }
+
   const actions = {
-    navigate(route) {
+    navigate(route, { skipHistory = false } = {}) {
+      const prevRoute = state.route;
+      if (!skipHistory && prevRoute && prevRoute !== route) {
+        state.routeHistory = [prevRoute, ...(state.routeHistory || []).filter((r) => r !== prevRoute)].slice(0, 12);
+      }
       state.route = route;
+      state.beastContext = {
+        ...state.beastContext,
+        currentRoute: route,
+        currentScreenLabelArabic: getRouteLabelArabic(route),
+        routeHistory: state.routeHistory
+      };
       document.querySelectorAll('.nav-pill, .rail-btn').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.route === route);
       });
@@ -618,17 +748,10 @@
         actions.scanNewsHunter();
       }
 
-      if (route === 'holographic_desk') {
-        state.airplaneKey += 1;
-        window.SamerEffects.stopMatrixRain();
-        if (state.isSoundEnabled) window.SamerEffects.startAmbientHum();
-        speakBeast(window.SamerEffects.STARK_DESK_GREETING_ARABIC || window.SamerEffects.BEAST_GREETING_ARABIC);
-      } else if (route === 'throne_room') {
+      if (route === 'throne_room') {
         state.airplaneKey += 1;
         window.SamerEffects.startMatrixRain();
         window.SamerEffects.stopAmbientHum();
-        window.SamerEffects.stopBeastListening();
-        state.beastListening = false;
       } else if (route === 'ai_command_center') {
         state.airplaneKey += 1;
         window.SamerEffects.startMatrixRain();
@@ -638,10 +761,14 @@
       } else {
         window.SamerEffects.stopMatrixRain();
         window.SamerEffects.stopAmbientHum();
-        window.SamerEffects.stopBeastListening();
-        state.beastListening = false;
       }
       renderCurrentView();
+    },
+    goBackSpatial() {
+      const target = (state.routeHistory || [])[0] || 'signal_engine';
+      state.routeHistory = (state.routeHistory || []).slice(1);
+      actions.navigate(target, { skipHistory: true });
+      return target;
     },
     speakBeastText(text) {
       speakBeast(text);
@@ -654,91 +781,368 @@
       fetchLiveSignal(true, false, announceVoice);
     },
     activateBeastHandsFree() {
+      state.beastHandsFreeArmed = true;
       window.SamerEffects.startBeastListening({
         onCommand: (cmd, raw) => {
           state.lastHeardTranscript = raw;
-          actions.executeBeastCommand(cmd);
+          actions.executeBeastCommand(cmd, raw);
         },
         onTranscript: (txt) => {
           state.lastHeardTranscript = txt;
-          if (state.route === 'ai_command_center' || state.route === 'holographic_desk') renderCurrentView();
+          renderCurrentView();
         },
         onListeningChange: (listening) => {
           state.beastListening = listening;
-          if (state.route === 'ai_command_center' || state.route === 'holographic_desk') renderCurrentView();
+          renderCurrentView();
         },
+        onSpeakingChange: (speaking) => {
+          state.beastSpeaking = speaking;
+          renderCurrentView();
+        },
+        onVocalSentimentDetected: (sentiment) => {
+          if (sentiment?.isStressed && sentiment.message) {
+            state.beastSentimentWarning = sentiment.message;
+            speakBeast(sentiment.message);
+            showToast(`🪞 ${sentiment.message}`);
+            renderCurrentView();
+          }
+        },
+        getContext: () => state.beastContext,
         onError: (err) => {
           state.voiceError = err;
-          if (state.route === 'ai_command_center' || state.route === 'holographic_desk') renderCurrentView();
+          renderCurrentView();
         }
       });
+      updateGlobalBeastBar();
     },
-    executeBeastCommand(rawCmd) {
+    dismissSentimentWarning() {
+      state.beastSentimentWarning = null;
+      renderCurrentView();
+    },
+    async runTakeCareOfEverything() {
+      if (state.autonomousBriefingRunning) return;
+      state.autonomousBriefingRunning = true;
+      recordBeastMemory('اهتم بكل شيء', 'مناورة الفحص الشامل والوكيل المستقل');
+      speakBeast('بيست يتولى الأمر الآن: جاري فحص الفلاتر، الأخبار، البصيرة، عين الصقر، والوكيل المستقل.');
+      try {
+        actions.navigate('safety_filters');
+        await fetchLiveSignal(true, true, false);
+        await new Promise((r) => setTimeout(r, 650));
+        actions.navigate('news_impact');
+        await refreshNews(true);
+        await new Promise((r) => setTimeout(r, 650));
+        actions.navigate('the_oracle');
+        await new Promise((r) => setTimeout(r, 650));
+        state.eagleEyeEnabled = true;
+        actions.navigate('live_chart');
+        await new Promise((r) => setTimeout(r, 650));
+        actions.navigate('multi_agent_bot');
+        try {
+          const autoData = await apiPost('/api/bot/autonomous', { enabled: true, forceDemoFirst: true });
+          applyBotSnapshot(autoData);
+        } catch (_) {}
+        const sig = state.signal;
+        const oracle = state.oracleScenario;
+        const guard = state.bot.dailyLossGuard;
+        const report = [
+          'اكتمل الفحص الشامل بواسطة بيست:',
+          sig ? `${sig.instrument.symbol}: ${sig.safetyPassedCount}/5 فلاتر` : 'تحليل مباشر جاهز',
+          oracle ? `البصيرة ${oracle.dominantLabelArabic}` : '',
+          guard?.isHalted ? 'الحساب محمي بحظر 5%' : 'تم تفعيل الوكيل المستقل على حساب DEMO لحمايتك.'
+        ].filter(Boolean).join('، ');
+        speakBeast(report);
+        showToast('✅ بيست أكمل الفحص الشامل وفعّل الحماية المستقلة');
+      } finally {
+        state.autonomousBriefingRunning = false;
+        renderCurrentView();
+      }
+    },
+    toggleBeastHandsFree() {
+      if (state.beastHandsFreeArmed || state.beastListening) {
+        state.beastHandsFreeArmed = false;
+        state.beastListening = false;
+        window.SamerEffects.stopBeastListening();
+        renderCurrentView();
+      } else {
+        actions.activateBeastHandsFree();
+      }
+    },
+    executeBeastCommand(rawCmd, rawTranscript = '') {
       const cmd = typeof rawCmd === 'string' ? { type: rawCmd } : rawCmd;
       if (!cmd) return;
+      if (cmd.type !== 'clarify_intent') {
+        state.beastContext = {
+          ...state.beastContext,
+          pendingOptionOne: null,
+          pendingOptionTwo: null
+        };
+      }
+      const MAIN_WEB_ROUTES = [
+        'signal_engine',
+        'multi_agent_bot',
+        'throne_room',
+        'live_chart',
+        'currency_strength',
+        'news_impact',
+        'safety_filters',
+        'ai_command_center',
+        'chat',
+        'scifi_hub',
+        'chart_analyzer',
+        'settings'
+      ];
+      const navigateSpatial = (targetRoute, labelArabic, memoryTitle) => {
+        recordBeastMemory(rawTranscript, memoryTitle, { route: targetRoute });
+        if (state.route === targetRoute) {
+          speakBeast(`أنت بالفعل في صفحة ${labelArabic}`);
+          renderCurrentView();
+        } else {
+          speakBeast(`بيست تحت أمرك، جاري فتح ${labelArabic}`);
+          actions.navigate(targetRoute);
+        }
+      };
+
       switch (cmd.type) {
-        case 'open_holographic_desk':
-          speakBeast('بيست تحت أمرك، جاري فتح مكتب ستارك الهولوغرافي');
-          actions.navigate('holographic_desk');
+        case 'go_main_page':
+          recordBeastMemory(rawTranscript, 'العودة للصفحة الرئيسية', { route: 'signal_engine' });
+          if (state.route === 'signal_engine') {
+            speakBeast(`أنت بالفعل في الصفحة الرئيسية (${getRouteLabelArabic('signal_engine')})`);
+            renderCurrentView();
+          } else {
+            speakBeast('بيست يعود بك الآن إلى الصفحة الرئيسية (المحلل)');
+            actions.navigate('signal_engine');
+          }
           break;
-        case 'open_throne_room':
-          speakBeast('بيست تحت أمرك، جاري فتح قاعة العرش');
-          actions.navigate('throne_room');
-          break;
-        case 'open_scifi_hub':
-          speakBeast('بيست تحت أمرك، جاري فتح غرفة المستقبل');
-          actions.navigate('scifi_hub');
-          break;
-        case 'open_settings':
-          speakBeast('بيست تحت أمرك، جاري فتح الإعدادات');
-          actions.navigate('settings');
-          break;
-        case 'open_scanner':
-          speakBeast('بيست تحت أمرك، جاري فتح الماسح');
-          actions.navigate('signal_engine');
-          break;
-        case 'open_news':
-          speakBeast('بيست تحت أمرك، جاري فتح الأخبار');
-          actions.navigate('news_impact');
-          break;
-        case 'open_strength':
-          speakBeast('بيست تحت أمرك، جاري فتح قوة العملات');
-          actions.navigate('currency_strength');
-          break;
-        case 'open_filters':
-          speakBeast('بيست تحت أمرك، جاري فتح فلاتر الأمان السبعة');
-          actions.navigate('safety_filters');
-          break;
-        case 'open_chart':
-          speakBeast('بيست تحت أمرك، جاري فتح الشارت والمؤشرات');
-          actions.navigate('live_chart');
-          break;
-        case 'analyze_pair': {
-          const targetSym = cmd.symbol || state.selectedSymbol;
-          const targetTf = cmd.timeframe || state.selectedTimeframe;
-          speakBeast(`بيست تحت أمرك، جاري تحليل ${targetSym} على فريم ${targetTf}`);
-          actions.analyzePairVoice(targetSym, targetTf, true);
+        case 'go_back': {
+          const target = actions.goBackSpatial();
+          const label = getRouteLabelArabic(target);
+          recordBeastMemory(rawTranscript, `رجوع إلى ${label}`, { route: target });
+          speakBeast(`بيست يرجعك إلى ${label}`);
+          renderCurrentView();
           break;
         }
-        case 'scroll_down':
-          speakBeast('بيست تحت أمرك، تم النزول للأسفل');
-          window.scrollBy({ top: 420, behavior: 'smooth' });
+        case 'where_am_i': {
+          const curLabel = getRouteLabelArabic(state.route);
+          const tabIdx = MAIN_WEB_ROUTES.indexOf(state.route);
+          const nextInfo =
+            tabIdx >= 0
+              ? `والصفحة التي بجانبها هي ${getRouteLabelArabic(MAIN_WEB_ROUTES[(tabIdx + 1) % MAIN_WEB_ROUTES.length])}.`
+              : 'ويمكنك قول «الصفحة الرئيسية» للعودة للمحلل.';
+          recordBeastMemory(rawTranscript, `معرفة الموقع: ${curLabel}`, { route: state.route });
+          speakBeast(`أنت الآن في صفحة ${curLabel}. ${nextInfo}`);
+          renderCurrentView();
           break;
-        case 'scroll_up':
-          speakBeast('بيست تحت أمرك، تم الصعود للأعلى');
-          window.scrollBy({ top: -420, behavior: 'smooth' });
-          break;
-        case 'explain_why':
-          state.showDetailedWhy = true;
-          if (state.signal) {
-            speakBeast(window.SamerScreensSecondary.buildBeastDetailedWhyExplanation(state.signal));
+        }
+        case 'recall_memory': {
+          const mem = state.beastContext.recentCommands || [];
+          if (!mem.length) {
+            speakBeast('ذاكرة بيست فارغة حالياً، لم تصدر أوامر سابقة في هذه الجلسة.');
           } else {
-            speakBeast('بيست ينتظر اكتمال التحليل الحالي لشرح السبب');
+            const listTxt = mem.map((m, i) => `${i + 1}: ${m.commandNameArabic}`).join('، ');
+            speakBeast(`آخر أوامرك المحفوظة في ذاكرة بيست: ${listTxt}.`);
           }
           renderCurrentView();
           break;
+        }
+        case 'open_oracle':
+          navigateSpatial('the_oracle', 'البصيرة (خريطة الاحتمالات الثلاثية)', 'فتح البصيرة');
+          break;
+        case 'open_kinetic_memory': {
+          const km = state.kineticMemoryMatch?.summaryMessageArabic;
+          recordBeastMemory(rawTranscript, 'فحص الذاكرة الحركية', {
+            symbol: state.beastContext.lastSymbol,
+            route: 'signal_engine'
+          });
+          speakBeast(
+            km ? `الذاكرة الحركية تقول: ${km}` : 'الذاكرة الحركية تراقب الأنماط التاريخية الآن على شاشة المحلل.'
+          );
+          if (state.route !== 'signal_engine' && state.route !== 'ai_command_center') {
+            actions.navigate('signal_engine');
+          } else {
+            renderCurrentView();
+          }
+          break;
+        }
+        case 'open_holographic_desk':
+          navigateSpatial('signal_engine', 'محرك الإشارات', 'فتح محرك الإشارات');
+          break;
+        case 'open_throne_room':
+          navigateSpatial('throne_room', 'قاعة العرش', 'فتح قاعة العرش');
+          break;
+        case 'open_scifi_hub':
+          navigateSpatial('scifi_hub', 'غرفة المستقبل', 'فتح غرفة المستقبل');
+          break;
+        case 'open_settings':
+          navigateSpatial('settings', 'الإعدادات', 'فتح الإعدادات');
+          break;
+        case 'open_scanner':
+          navigateSpatial('signal_engine', 'الماسح ومحرك الإشارات', 'فتح الماسح');
+          break;
+        case 'open_news':
+          navigateSpatial('news_impact', 'تأثير الأخبار', 'فتح الأخبار');
+          break;
+        case 'open_strength':
+          navigateSpatial('currency_strength', 'قوة العملات', 'فتح قوة العملات');
+          break;
+        case 'open_filters':
+          navigateSpatial('safety_filters', 'لوحة الفلاتر الخمسة', 'فتح الفلاتر');
+          break;
+        case 'open_chart':
+          navigateSpatial('live_chart', 'الشارت والمؤشرات', 'فتح الشارت');
+          break;
+        case 'open_chat':
+          navigateSpatial('chat', 'الدردشة الذكية', 'فتح الدردشة');
+          break;
+        case 'open_multi_agent_bot':
+          navigateSpatial('multi_agent_bot', 'بوت Deriv المتعدد', 'فتح بوت Deriv');
+          break;
+        case 'toggle_eagle_eye': {
+          const next = cmd.enable != null ? Boolean(cmd.enable) : !state.eagleEyeEnabled;
+          state.eagleEyeEnabled = next;
+          recordBeastMemory(rawTranscript, next ? 'تفعيل عين الصقر' : 'إيقاف عين الصقر', {
+            route: next ? 'live_chart' : state.route
+          });
+          if (next) {
+            speakBeast('بيست تحت أمرك، تم تفعيل عين الصقر وفتح السيولة المخفية والشارت');
+            if (state.route !== 'live_chart') actions.navigate('live_chart');
+            else renderCurrentView();
+          } else {
+            speakBeast('بيست تحت أمرك، تم إطفاء عين الصقر');
+            renderCurrentView();
+          }
+          break;
+        }
+        case 'go_to_page': {
+          const idx = (cmd.pageNumber1Based || 1) - 1;
+          if (idx >= 0 && idx < MAIN_WEB_ROUTES.length) {
+            const targetRoute = MAIN_WEB_ROUTES[idx];
+            const label = getRouteLabelArabic(targetRoute);
+            recordBeastMemory(rawTranscript, `الانتقال إلى ${label}`, { route: targetRoute });
+            speakBeast(`بيست تحت أمرك، الانتقال إلى الصفحة رقم ${cmd.pageNumber1Based}: ${label}`);
+            actions.navigate(targetRoute);
+          } else {
+            speakBeast(`رقم الصفحة ${cmd.pageNumber1Based} غير متاح حالياً`);
+          }
+          break;
+        }
+        case 'next_page': {
+          const curIdx = MAIN_WEB_ROUTES.indexOf(state.route);
+          const nextIdx = curIdx >= 0 ? (curIdx + 1) % MAIN_WEB_ROUTES.length : 1;
+          const targetRoute = MAIN_WEB_ROUTES[nextIdx];
+          const label = getRouteLabelArabic(targetRoute);
+          recordBeastMemory(rawTranscript, `الصفحة التالية: ${label}`, { route: targetRoute });
+          speakBeast(`بيست تحت أمرك، تم الانتقال إلى الصفحة التالية: ${label}`);
+          actions.navigate(targetRoute);
+          break;
+        }
+        case 'previous_page': {
+          const curIdx = MAIN_WEB_ROUTES.indexOf(state.route);
+          const prevIdx = curIdx > 0 ? curIdx - 1 : MAIN_WEB_ROUTES.length - 1;
+          const targetRoute = MAIN_WEB_ROUTES[prevIdx];
+          const label = getRouteLabelArabic(targetRoute);
+          recordBeastMemory(rawTranscript, `الصفحة السابقة: ${label}`, { route: targetRoute });
+          speakBeast(`بيست تحت أمرك، تم الرجوع إلى الصفحة السابقة: ${label}`);
+          actions.navigate(targetRoute);
+          break;
+        }
+        case 'analyze_pair': {
+          const targetSym = cmd.symbol || state.beastContext.lastSymbol || state.selectedSymbol;
+          const targetTf = cmd.timeframe || state.beastContext.lastTimeframe || state.selectedTimeframe;
+          recordBeastMemory(rawTranscript, `تحليل ${targetSym} (${targetTf})`, {
+            symbol: targetSym,
+            timeframe: targetTf
+          });
+          speakBeast(`بيست تحت أمرك، جاري تحليل ${targetSym} على فريم ${targetTf}`);
+          actions.analyzePairVoice(targetSym, targetTf, true);
+          renderCurrentView();
+          break;
+        }
+        case 'follow_up': {
+          const targetSym = cmd.symbolOverride || state.beastContext.lastSymbol || state.selectedSymbol;
+          recordBeastMemory(rawTranscript, `سؤال متابعة عن ${targetSym}`, { symbol: targetSym });
+          if (state.signal && state.signal.instrument?.symbol === targetSym) {
+            speakBeast(window.SamerEffects.buildBeastFollowUpReply(cmd.topic, state.signal));
+          } else {
+            state.pendingFollowUpTopic = cmd.topic;
+            speakBeast('ثانية واحدة، أحضر لك الإجابة على سؤالك...');
+            actions.analyzePairVoice(
+              targetSym,
+              state.beastContext.lastTimeframe || state.selectedTimeframe,
+              true
+            );
+          }
+          renderCurrentView();
+          break;
+        }
+        case 'clarify_intent': {
+          const s = cmd.suggestion;
+          if (s) {
+            state.beastContext = {
+              ...state.beastContext,
+              pendingOptionOne: s.optionOneCommand,
+              pendingOptionTwo: s.optionTwoCommand
+            };
+            speakBeast(s.promptArabic);
+            renderCurrentView();
+          }
+          break;
+        }
+        case 'scroll_down':
+          recordBeastMemory(rawTranscript, 'نزول للأسفل', { route: state.route });
+          speakBeast('بيست تحت أمرك، تم النزول للأسفل');
+          window.scrollBy({ top: 420, behavior: 'smooth' });
+          renderCurrentView();
+          break;
+        case 'scroll_up':
+          recordBeastMemory(rawTranscript, 'صعود للأعلى', { route: state.route });
+          speakBeast('بيست تحت أمرك، تم الصعود للأعلى');
+          window.scrollBy({ top: -420, behavior: 'smooth' });
+          renderCurrentView();
+          break;
+        case 'explain_why':
+          recordBeastMemory(rawTranscript, 'شرح سبب الإشارة', { symbol: state.beastContext.lastSymbol });
+          if (state.signal && isGatekeeperBlockedSignal(state.signal)) {
+            state.showDetailedWhy = false;
+            speakBeast('الفلاتر غير مكتملة حالياً، بيست لا يشرح إشارة بأقل من 3 فلاتر');
+          } else {
+            state.showDetailedWhy = true;
+            if (state.signal) {
+              speakBeast(window.SamerScreensSecondary.buildBeastDetailedWhyExplanation(state.signal));
+            } else {
+              speakBeast('بيست ينتظر اكتمال التحليل الحالي لشرح السبب');
+            }
+          }
+          renderCurrentView();
+          break;
+        case 'why_price_level': {
+          const levelReply = window.SamerEffects.explainPriceLevelLocal(
+            cmd.price,
+            state.signal,
+            state.darkPoolZones
+          );
+          recordBeastMemory(rawTranscript, `تفسير المستوى ${cmd.price}`, { symbol: state.beastContext.lastSymbol });
+          speakBeast(levelReply);
+          renderCurrentView();
+          break;
+        }
+        case 'show_learning_lessons': {
+          recordBeastMemory(rawTranscript, 'عرض دروس الخسائر', { route: 'multi_agent_bot' });
+          const lessons = state.bot.lessons || [];
+          const msg = lessons.length
+            ? `آخر درس مستفاد من خسائرك: ${lessons[0].lessonArabic}`
+            : 'سجل الخسائر نظيف حتى الآن، لا توجد أخطاء مسجلة.';
+          speakBeast(msg);
+          actions.navigate('multi_agent_bot');
+          break;
+        }
+        case 'take_care_of_everything':
+          actions.runTakeCareOfEverything();
+          break;
         case 'simulate_trade':
-          if (state.signal) {
+          recordBeastMemory(rawTranscript, 'محاكاة صفقة', { symbol: state.beastContext.lastSymbol });
+          if (state.signal && isGatekeeperBlockedSignal(state.signal)) {
+            speakBeast('الفلاتر غير مكتملة، المحاكاة متوقفة مؤقتاً');
+          } else if (state.signal) {
             actions.openSimulatedTrade();
             speakBeast('بيست فتح لك صفقة محاكاة افتراضية الآن');
           }
@@ -771,6 +1175,7 @@
     },
     selectInstrument(sym) {
       state.selectedSymbol = sym;
+      state.beastContext = { ...state.beastContext, lastSymbol: sym };
       state.latestFeedBrokerRefPrice = null;
       const savedRef = state.brokerRefPrices[sym];
       const inst = state.catalog.instruments.find((i) => i.symbol === sym);
@@ -780,6 +1185,7 @@
     },
     selectTimeframe(tf) {
       state.selectedTimeframe = tf;
+      state.beastContext = { ...state.beastContext, lastTimeframe: tf };
       if (state.inputMode === 'LIVE_MARKET') fetchLiveSignal(false, false, false);
       else renderCurrentView();
     },
@@ -913,6 +1319,10 @@
     },
     async sendTelegram() {
       if (!state.signal) return;
+      if (isGatekeeperBlockedSignal(state.signal)) {
+        showToast('⏸️ الفلاتر غير مكتملة (يلزم 3/5 على الأقل)');
+        return;
+      }
       try {
         const data = await apiPost('/api/telegram/send', {
           botToken: state.settings.telegramBotToken,
@@ -929,6 +1339,10 @@
       if (actions.isTimeLocked()) return;
       const sig = state.signal;
       if (!sig) return;
+      if (isGatekeeperBlockedSignal(sig)) {
+        showToast('⏸️ الفلاتر غير مكتملة (يلزم 3/5 على الأقل)');
+        return;
+      }
       const effDir =
         sig.direction === 'NEUTRAL'
           ? sig.takeProfit >= sig.entryPrice
@@ -1018,15 +1432,51 @@
         else if (state.settings.dataProvider === 'FREE_LIVE') state.settings.dataProvider = 'DERIV';
         persistSettings(state.settings);
         renderCurrentView();
+      } else if (key === 'derivAccountMode') {
+        persistSettings(state.settings);
+        actions.syncBotSettingsToServer();
+        renderCurrentView();
+      } else if (key === 'externalTtsProvider' || key === 'voiceLocale' || key === 'externalTtsApiKey') {
+        window.SamerEffects.configureVoice(state.settings);
+        persistSettings(state.settings);
+        if (key !== 'externalTtsApiKey') {
+          renderCurrentView();
+        }
       }
+    },
+    async syncBotSettingsToServer() {
+      try {
+        const data = await apiPost('/api/bot/settings', {
+          accountMode: state.settings.derivAccountMode || 'DEMO',
+          derivAppId: state.settings.derivAppId || '1089',
+          derivApiToken: state.settings.derivApiToken || '',
+          telegramBotToken: state.settings.telegramBotToken || '',
+          telegramChatId: state.settings.telegramChatId || '',
+          scalperStakeUsd: state.settings.scalperStakeUsd || 1.0,
+          swingStakeUsd: state.settings.swingStakeUsd || 5.0,
+          derivSymbol: state.settings.botDerivSymbol || 'R_100'
+        });
+        applyBotSnapshot(data);
+      } catch (_) {}
     },
     saveAllSettings() {
       persistSettings(state.settings);
-      showToast('تم حفظ جميع الإعدادات في Chrome بنجاح.');
+      window.SamerEffects.configureVoice(state.settings);
+      actions.syncBotSettingsToServer();
+      showToast('تم حفظ جميع الإعدادات في Chrome وبوت Deriv بنجاح.');
       fetchLiveSignal(false, false, false);
+    },
+    testBeastVoice() {
+      persistSettings(state.settings);
+      window.SamerEffects.configureVoice(state.settings);
+      window.SamerEffects.speakArabic(
+        'أهلاً بك يا بطل، بيست يتحدث معك الآن بصوت واضح وطبيعي وجاهز لتحليل السوق.'
+      );
+      renderCurrentView();
     },
     async saveAndTestProvider() {
       persistSettings(state.settings);
+      actions.syncBotSettingsToServer();
       state.testProviderMsg = { ok: true, text: '⏳ جاري اختبار الاتصال بالمزود...' };
       renderCurrentView();
       try {
@@ -1083,6 +1533,7 @@
       try {
         const data = await apiPost('/api/scifi/heatmap', state.settings);
         state.sciFi.heatmapTiles = data.tiles || [];
+        state.sciFi.isScannerWeekendClosed = Boolean(data.isWeekendClosed);
         state.sciFi.whaleNodes = data.whaleNodes || [];
         renderCurrentView();
       } catch (err) {
@@ -1242,6 +1693,44 @@
         return;
       }
 
+      if (intent.type === 'WHY_PRICE_LEVEL') {
+        const txt = window.SamerEffects.explainPriceLevelLocal(intent.price, state.signal, state.darkPoolZones);
+        state.chatMessages = [
+          ...state.chatMessages,
+          { id: Date.now() + 1, isUser: false, text: txt, timestampDisplay: nowTime }
+        ].slice(-MAX_CHAT_HISTORY);
+        saveChatStorage(state.chatMessages);
+        renderCurrentView();
+        return;
+      }
+
+      if (intent.type === 'SHOW_LESSONS') {
+        const lessons = state.bot.lessons || [];
+        const txt = lessons.length
+          ? `🎓 دروس بيست من الصفقات الخاسرة:\n${lessons.slice(0, 5).map((l, i) => `${i + 1}. (${l.symbol}) ${l.lessonArabic}`).join('\n')}`
+          : '🎓 لا توجد دروس خسائر مسجلة حالياً — سجل تداولك نظيف.';
+        state.chatMessages = [
+          ...state.chatMessages,
+          { id: Date.now() + 1, isUser: false, text: txt, timestampDisplay: nowTime }
+        ].slice(-MAX_CHAT_HISTORY);
+        saveChatStorage(state.chatMessages);
+        renderCurrentView();
+        return;
+      }
+
+      if (intent.type === 'EXPLAIN_WHY') {
+        const txt = state.signal
+          ? window.SamerScreensSecondary.buildBeastDetailedWhyExplanation(state.signal)
+          : 'يرجى توليد إشارة أولاً لأشرح لك سبب التوصية بالتفصيل.';
+        state.chatMessages = [
+          ...state.chatMessages,
+          { id: Date.now() + 1, isUser: false, text: txt, timestampDisplay: nowTime }
+        ].slice(-MAX_CHAT_HISTORY);
+        saveChatStorage(state.chatMessages);
+        renderCurrentView();
+        return;
+      }
+
       if (intent.type === 'UNRECOGNIZED') {
         state.chatMessages = [
           ...state.chatMessages,
@@ -1298,8 +1787,139 @@
         state.chatAnalyzing = false;
         renderCurrentView();
       }
+    },
+    setBotTradeFilter(f) {
+      state.bot.tradeLogFilter = f;
+      renderCurrentView();
+    },
+    async toggleBotDemoLive(isLive) {
+      state.settings.derivAccountMode = isLive ? 'LIVE' : 'DEMO';
+      persistSettings(state.settings);
+      await actions.syncBotSettingsToServer();
+      state.bot.accountInfo = null;
+      state.bot.accountMessage = isLive ? 'تم التبديل إلى الوضع الحقيقي (LIVE)' : 'تم التبديل إلى الوضع التجريبي (DEMO)';
+      renderCurrentView();
+    },
+    async selectBotSymbol(derivSymbol) {
+      state.settings.botDerivSymbol = derivSymbol;
+      persistSettings(state.settings);
+      await actions.syncBotSettingsToServer();
+      renderCurrentView();
+    },
+    async verifyBotAccount() {
+      state.bot.accountMessage = '⏳ جاري التحقق من حساب Deriv...';
+      renderCurrentView();
+      try {
+        const data = await apiPost('/api/bot/verify', {
+          derivAppId: state.settings.derivAppId,
+          derivApiToken: state.settings.derivApiToken
+        });
+        applyBotSnapshot(data);
+        const info = data.accountInfo;
+        if (info) {
+          state.bot.accountMessage = `متصل: ${info.loginId} (${info.isVirtual ? 'DEMO' : 'LIVE'}) • الرصيد: ${Number(info.balance).toFixed(2)} ${info.currency}`;
+        }
+      } catch (err) {
+        state.bot.accountInfo = null;
+        state.bot.accountMessage = err.message;
+      }
+      renderCurrentView();
+    },
+    async startBotAgent(target) {
+      try {
+        await actions.syncBotSettingsToServer();
+        const data = await apiPost('/api/bot/start', { agent: target });
+        applyBotSnapshot(data);
+        showToast(target === 'BOTH' ? 'تم تشغيل الوكيلين (5m و 15m) معاً.' : `تم تشغيل ${target}.`);
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
+    },
+    async stopBotAgent(target) {
+      try {
+        const data = await apiPost('/api/bot/stop', { agent: target });
+        applyBotSnapshot(data);
+        showToast(target === 'BOTH' ? 'تم إيقاف الوكيلين.' : `تم إيقاف ${target}.`);
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
+    },
+    async scanBotAgentOnce(agent) {
+      try {
+        await actions.syncBotSettingsToServer();
+        const data = await apiPost('/api/bot/scan-once', { agent });
+        applyBotSnapshot(data);
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
+    },
+    async clearBotTrades() {
+      try {
+        const data = await apiPost('/api/bot/trades/clear', {});
+        applyBotSnapshot(data);
+        showToast('تم مسح سجل الصفقات من قاعدة البيانات.');
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
+    },
+    async toggleAutonomousMode(enabled) {
+      try {
+        await actions.syncBotSettingsToServer();
+        const data = await apiPost('/api/bot/autonomous', { enabled: Boolean(enabled), forceDemoFirst: true });
+        applyBotSnapshot(data);
+        showToast(enabled ? 'تم تفعيل الوكيل المستقل 24/7 على حساب DEMO.' : 'تم إيقاف الوكيل المستقل.');
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
+    },
+    async unlockDailyLossGuard() {
+      try {
+        const data = await apiPost('/api/bot/autonomous/unlock', {});
+        applyBotSnapshot(data);
+        showToast('تم فك قفل الحماية اليومي يدوياً.');
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
+    },
+    async clearBotLessons() {
+      try {
+        const data = await apiPost('/api/bot/lessons/clear', {});
+        applyBotSnapshot(data);
+        showToast('تم مسح سجل دروس الخسائر.');
+      } catch (err) {
+        showToast(err.message);
+      }
+      renderCurrentView();
     }
   };
+
+  function applyBotSnapshot(data) {
+    if (!data) return;
+    if (data.settings) state.bot.settings = data.settings;
+    if (Array.isArray(data.symbols)) state.bot.symbols = data.symbols;
+    if (data.accountInfo !== undefined) state.bot.accountInfo = data.accountInfo;
+    if (data.autonomousModeEnabled !== undefined) state.bot.autonomousModeEnabled = Boolean(data.autonomousModeEnabled);
+    if (data.dailyLossGuard) state.bot.dailyLossGuard = data.dailyLossGuard;
+    if (data.winStreakScaling) state.bot.winStreakScaling = data.winStreakScaling;
+    if (Array.isArray(data.lessons)) state.bot.lessons = data.lessons;
+    if (data.agents) state.bot.agents = data.agents;
+    if (data.stats) state.bot.stats = data.stats;
+    if (Array.isArray(data.trades)) state.bot.trades = data.trades;
+  }
+
+  async function refreshBotState() {
+    try {
+      const data = await apiGet('/api/bot/state');
+      applyBotSnapshot(data);
+      if (state.route === 'multi_agent_bot') renderCurrentView();
+    } catch (_) {}
+  }
 
   function updateTimeLockBanner() {
     const banner = document.getElementById('global-timelock-banner');
@@ -1323,22 +1943,87 @@
     }
   }
 
+  function updateGlobalBeastBar() {
+    const bar = document.getElementById('global-beast-bar');
+    if (!bar) return;
+    if (state.route === 'ai_command_center') {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden', 'listening', 'speaking');
+    if (state.beastSpeaking) bar.classList.add('speaking');
+    else if (state.beastListening) bar.classList.add('listening');
+
+    bar.replaceChildren();
+    const statusBtn = document.createElement('button');
+    statusBtn.className = 'global-beast-status-btn';
+    statusBtn.onclick = () => actions.toggleBeastHandsFree();
+
+    const routeLbl = getRouteLabelArabic(state.route);
+    const memCount = (state.beastContext.recentCommands || []).length;
+    const left = document.createElement('div');
+    const titleDiv = document.createElement('div');
+    titleDiv.style.fontWeight = '800';
+    titleDiv.style.fontSize = '13px';
+    titleDiv.style.color = state.beastSpeaking ? '#FFC145' : state.beastListening ? '#22F5A8' : '#FFD166';
+    titleDiv.textContent = state.beastSpeaking
+      ? '🔇 بيست يتحدث الآن (حماية من الصدى 2ث)'
+      : state.beastListening
+      ? `🎙️ بيست متصل باستمرار • ${routeLbl}`
+      : `🧠 فعّل بيست بدون كبس • ${routeLbl}`;
+    const subDiv = document.createElement('div');
+    subDiv.className = 'muted';
+    subDiv.textContent = state.beastSentimentWarning
+      ? `🪞 ${state.beastSentimentWarning}`
+      : state.lastHeardTranscript
+      ? `آخر أمر: «${state.lastHeardTranscript}»${memCount ? ` • الذاكرة ${memCount}/3` : ''}`
+      : `الذاكرة (${memCount}/3) • قل: «اهتم بكل شيء» أو «لماذا 3800؟» أو «دروس الخسائر»`;
+    if (state.beastSentimentWarning) subDiv.style.color = '#FFD166';
+    left.append(titleDiv, subDiv);
+    statusBtn.appendChild(left);
+    bar.appendChild(statusBtn);
+
+    const acts = document.createElement('div');
+    acts.className = 'global-beast-actions';
+    const autoBtn = document.createElement('button');
+    autoBtn.className = 'btn-outline';
+    autoBtn.textContent = state.autonomousBriefingRunning ? '⏳ ينفذ...' : '🧠 تولّ الأمر';
+    autoBtn.onclick = () => actions.runTakeCareOfEverything();
+    acts.appendChild(autoBtn);
+    if (state.route !== 'the_oracle') {
+      const oraBtn = document.createElement('button');
+      oraBtn.className = 'btn-outline';
+      oraBtn.textContent = '🔮 البصيرة';
+      oraBtn.onclick = () => actions.navigate('the_oracle');
+      acts.appendChild(oraBtn);
+    }
+    if (state.route !== 'signal_engine') {
+      const homeBtn = document.createElement('button');
+      homeBtn.className = 'btn-outline';
+      homeBtn.textContent = '🏠 الرئيسية';
+      homeBtn.onclick = () => actions.navigate('signal_engine');
+      acts.appendChild(homeBtn);
+    }
+    bar.appendChild(acts);
+  }
+
   function renderCurrentView() {
     updateTopSentimentBar();
+    updateGlobalBeastBar();
     updateTimeLockBanner();
     window.SamerCharts.clearRadarLoops();
     const target = document.getElementById(`view-${state.route}`);
     if (!target) return;
 
     switch (state.route) {
-      case 'holographic_desk':
-        window.SamerScreensSciFi.renderHolographicDesk(target, state, actions);
-        break;
       case 'throne_room':
         window.SamerScreensSciFi.renderThroneRoom(target, state, actions);
         break;
       case 'signal_engine':
         window.SamerScreensPrimary.renderSignalEngine(target, state, actions);
+        break;
+      case 'multi_agent_bot':
+        window.SamerScreensBot.renderMultiAgentBot(target, state, actions);
         break;
       case 'live_chart':
         window.SamerScreensPrimary.renderLiveChart(target, state, actions);
@@ -1438,6 +2123,12 @@
         fetchLiveSignal(false, true, false);
       }
     }, 12000);
+
+    setInterval(() => {
+      if (state.route === 'multi_agent_bot' || state.bot.agents?.scalper?.isRunning || state.bot.agents?.swing?.isRunning) {
+        refreshBotState();
+      }
+    }, 4000);
   }
 
   async function init() {
@@ -1448,18 +2139,12 @@
     document.getElementById('sound-toggle-btn')?.addEventListener('click', () => {
       state.isSoundEnabled = !state.isSoundEnabled;
       window.SamerEffects.setMuted(!state.isSoundEnabled);
-      if (state.isSoundEnabled && (state.route === 'ai_command_center' || state.route === 'holographic_desk')) {
+      if (state.isSoundEnabled && state.route === 'ai_command_center') {
         window.SamerEffects.startAmbientHum();
       } else {
         window.SamerEffects.stopAmbientHum();
       }
       updateTopSentimentBar();
-    });
-
-    document.getElementById('view-holographic_desk')?.addEventListener('pointerdown', () => {
-      if (state.route === 'holographic_desk') {
-        actions.activateBeastHandsFree();
-      }
     });
 
     document.getElementById('view-ai_command_center')?.addEventListener('pointerdown', () => {
@@ -1477,11 +2162,13 @@
       };
     } catch (_) {}
 
+    window.SamerEffects.configureVoice(state.settings);
     if (state.route === 'throne_room') {
       window.SamerEffects.startMatrixRain();
     }
     renderCurrentView();
     startCountdownAndPolling();
+    actions.syncBotSettingsToServer();
     await fetchLiveSignal(false, false, false);
     loadCurrencyStrength();
   }

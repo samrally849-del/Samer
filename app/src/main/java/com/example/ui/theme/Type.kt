@@ -8,28 +8,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-// Map ONLY FontWeight.Normal so Android synthesizes crisp Bold/SemiBold weights reliably
-val OrbitronFontFamily = FontFamily(
-    Font(R.font.orbitron, FontWeight.Normal)
-)
-
-val RajdhaniFontFamily = FontFamily(
-    Font(R.font.rajdhani, FontWeight.Normal)
-)
-
 val ArabicDisplayFontFamily = FontFamily(
     Font(R.font.cairo, FontWeight.Normal)
 )
 
-val NumericTextStyle = TextStyle(
-    fontFamily = OrbitronFontFamily,
-    fontFeatureSettings = "tnum"
+val MonoNumericFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal)
 )
 
-val HudTagTextStyle = TextStyle(
-    fontFamily = RajdhaniFontFamily,
-    fontWeight = FontWeight.Bold,
-    letterSpacing = 1.2.sp
+val NumericTextStyle = TextStyle(
+    fontFamily = MonoNumericFontFamily,
+    fontFeatureSettings = "tnum"
 )
 
 val Typography = Typography(

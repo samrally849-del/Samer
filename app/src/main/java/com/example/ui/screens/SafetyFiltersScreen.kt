@@ -35,7 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ui.components.SevenSafetyFiltersCard
+import com.example.ui.components.LiveEightGatekeepersBoard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.BullishContainer
 import com.example.ui.theme.BullishGreen
@@ -97,7 +97,7 @@ fun SafetyFiltersScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "فلاتر الأمان السبعة",
+                                    text = "لوحة الفلاتر الحية • 8 فلاتر",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Bold
@@ -154,9 +154,11 @@ fun SafetyFiltersScreen(
                 }
                 is SignalUiState.Success -> {
                     item {
-                        SevenSafetyFiltersCard(
+                        LiveEightGatekeepersBoard(
                             filters = state.signal.safetyFilters,
-                            passedCount = state.signal.safetyPassedCount
+                            passedCount = state.signal.safetyPassedCount,
+                            isWeekendClosed = state.signal.isWeekendClosed,
+                            gatekeeperStatus = state.signal.gatekeeperStatus
                         )
                     }
                 }

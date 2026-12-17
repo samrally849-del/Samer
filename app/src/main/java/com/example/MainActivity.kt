@@ -1,10 +1,12 @@
 package com.example
 
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.CurrencyExchange
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CandlestickChart
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -59,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -80,12 +86,16 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.rounded.Hub
+import com.example.background.MarketSentinelScheduler
 import com.example.data.ai.configureAppCheck
+import com.example.data.local.AppSettings
 import com.example.di.AppContainer
 import com.example.model.MarketSentimentLevel
+import com.example.ui.components.GlobalBeastAgentBar
 import com.example.ui.components.GlitchAndShakeWrapper
-import com.example.ui.components.HolographicGridAndScannerBackground
 import com.example.ui.components.MarketSentimentSubconsciousBar
+import com.example.ui.components.rememberGlobalBeastAgent
+import com.example.ui.screens.AgentRoomScreen
 import com.example.ui.screens.AiCommandCenterScreen
 import com.example.ui.screens.ChartAnalyzerScreen
 import com.example.ui.screens.ChatScreen
@@ -93,7 +103,10 @@ import com.example.ui.screens.CurrencyStrengthScreen
 import com.example.ui.screens.DigitalTwinScreen
 import com.example.ui.screens.DreamScreen
 import com.example.ui.screens.GlobalTimeLockBanner
-import com.example.ui.screens.HolographicDeskScreen
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.rounded.SmartToy
+import com.example.ui.screens.MultiAgentBotScreen
+import com.example.ui.viewmodel.MultiAgentBotViewModel
 import com.example.ui.screens.LiveChartScreen
 import com.example.ui.screens.MarketHeatmapScreen
 import com.example.ui.screens.NeuralScreen
@@ -120,17 +133,22 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.SignalRadarTheme
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.screens.FirstTimeSecuritySetupDialog
+import com.example.ui.screens.FortressLockScreen
+import com.example.ui.screens.UnsafeDeviceBlockScreen
 import com.example.ui.viewmodel.ChartAnalyzerViewModel
+import com.example.ui.viewmodel.FortressSecurityViewModel
 import com.example.ui.viewmodel.InternalChatViewModel
 import com.example.ui.viewmodel.SciFiViewModel
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.SignalEngineViewModel
 import com.example.ui.viewmodel.SignalUiState
 
-private const val ROUTE_HOLOGRAPHIC_DESK = "holographic_desk"
+private const val ROUTE_AGENT_ROOM = "agent_room"
+private const val ROUTE_SIGNAL_ENGINE = "signal_engine"
+private const val ROUTE_MULTI_AGENT_BOT = "multi_agent_bot"
 private const val ROUTE_CHAT = "chat"
 private const val ROUTE_THRONE_ROOM = "throne_room"
-private const val ROUTE_SIGNAL_ENGINE = "signal_engine"
 private const val ROUTE_LIVE_CHART = "live_chart"
 private const val ROUTE_CURRENCY_STRENGTH = "currency_strength"
 private const val ROUTE_NEWS_IMPACT = "news_impact"
@@ -160,10 +178,22 @@ private data class NavTab(
 
 private val AppTabs = listOf(
     NavTab(
-        route = ROUTE_HOLOGRAPHIC_DESK,
-        label = "مكتب ستارك",
-        activeIcon = Icons.Rounded.AutoAwesome,
-        inactiveIcon = Icons.Outlined.AutoAwesome
+        route = ROUTE_AGENT_ROOM,
+        label = "غرفة الوكلاء",
+        activeIcon = Icons.Rounded.Groups,
+        inactiveIcon = Icons.Outlined.Groups
+    ),
+    NavTab(
+        route = ROUTE_SIGNAL_ENGINE,
+        label = "محرك الإشارات",
+        activeIcon = Icons.Rounded.AutoGraph,
+        inactiveIcon = Icons.Outlined.AutoGraph
+    ),
+    NavTab(
+        route = ROUTE_MULTI_AGENT_BOT,
+        label = "بوت Deriv",
+        activeIcon = Icons.Rounded.SmartToy,
+        inactiveIcon = Icons.Outlined.SmartToy
     ),
     NavTab(
         route = ROUTE_CHAT,
@@ -176,12 +206,6 @@ private val AppTabs = listOf(
         label = "قاعة العرش",
         activeIcon = Icons.Rounded.WorkspacePremium,
         inactiveIcon = Icons.Outlined.WorkspacePremium
-    ),
-    NavTab(
-        route = ROUTE_SIGNAL_ENGINE,
-        label = "محرك الإشارات",
-        activeIcon = Icons.Rounded.AutoGraph,
-        inactiveIcon = Icons.Outlined.AutoGraph
     ),
     NavTab(
         route = ROUTE_LIVE_CHART,
@@ -233,11 +257,21 @@ private val AppTabs = listOf(
     )
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private var appContainer: AppContainer? = null
+    private var onUserActivityCallback: (() -> Unit)? = null
+    private var onForegroundCallback: (() -> Unit)? = null
+    private var onBackgroundCallback: (() -> Unit)? = null
+    private var flagSecureActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Default to screenshots unlocked; Security Layer Switch enables FLAG_SECURE dynamically
+        applyFlagSecureWindowFlag(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(true)
+        }
 
         // STEP 1: Configure Firebase App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
@@ -251,23 +285,101 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SignalRadarTheme {
-                SignalRadarApp(container = container)
+                SignalRadarApp(
+                    container = container,
+                    onFlagSecureChanged = { enabled ->
+                        flagSecureActive = enabled
+                        applyFlagSecureWindowFlag(enabled)
+                    },
+                    registerLifecycleHooks = { onActivity, onFg, onBg ->
+                        onUserActivityCallback = onActivity
+                        onForegroundCallback = onFg
+                        onBackgroundCallback = onBg
+                    }
+                )
             }
         }
     }
 
+    private fun applyFlagSecureWindowFlag(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        onUserActivityCallback?.invoke()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        onForegroundCallback?.invoke()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyFlagSecureWindowFlag(flagSecureActive)
+    }
+
+    override fun onStop() {
+        onBackgroundCallback?.invoke()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        onUserActivityCallback = null
+        onForegroundCallback = null
+        onBackgroundCallback = null
         appContainer?.commandCenterAudioEngine?.release()
         super.onDestroy()
     }
 }
 
 @Composable
-fun SignalRadarApp(container: AppContainer) {
+fun SignalRadarApp(
+    container: AppContainer,
+    onFlagSecureChanged: (Boolean) -> Unit = {},
+    registerLifecycleHooks: ((() -> Unit, () -> Unit, () -> Unit) -> Unit)? = null
+) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val currentRoute = currentDestination?.route
+
+    val securityViewModel: FortressSecurityViewModel = viewModel(
+        factory = FortressSecurityViewModel.Factory(
+            vaultRepository = container.fortressVaultRepository,
+            rootAndTamperDetector = container.rootAndTamperDetector,
+            settingsRepository = container.settingsRepository,
+            telegramRepository = container.telegramRepository,
+            deviceBindingManager = container.deviceBindingManager
+        )
+    )
+    val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(securityViewModel) {
+        registerLifecycleHooks?.invoke(
+            { securityViewModel.recordUserInteraction() },
+            { securityViewModel.onAppForegrounded() },
+            { securityViewModel.onAppBackgrounded() }
+        )
+    }
+
+    if (!securityState.integrityReport.isSafe) {
+        UnsafeDeviceBlockScreen(report = securityState.integrityReport)
+        return
+    }
+
+    if (securityState.vault.isFullyConfigured && !securityState.isUnlocked) {
+        FortressLockScreen(
+            uiState = securityState,
+            viewModel = securityViewModel
+        )
+        return
+    }
 
     val signalViewModel: SignalEngineViewModel = viewModel(
         factory = SignalEngineViewModel.Factory(
@@ -276,7 +388,8 @@ fun SignalRadarApp(container: AppContainer) {
             telegramRepository = container.telegramRepository,
             indicatorEngine = container.indicatorEngine,
             settingsRepository = container.settingsRepository,
-            botSignalBackendService = container.botSignalBackendService
+            botSignalBackendService = container.botSignalBackendService,
+            centralEngine = container.centralEngine
         )
     )
     val chartViewModel: ChartAnalyzerViewModel = viewModel(
@@ -304,7 +417,20 @@ fun SignalRadarApp(container: AppContainer) {
         factory = InternalChatViewModel.Factory(
             botSignalBackendService = container.botSignalBackendService,
             settingsRepository = container.settingsRepository,
-            sciFiRepository = container.sciFiPlatformRepository
+            sciFiRepository = container.sciFiPlatformRepository,
+            companionAiRepository = container.beastCompanionAiRepository
+        )
+    )
+    val multiAgentBotViewModel: MultiAgentBotViewModel = viewModel(
+        factory = MultiAgentBotViewModel.Factory(
+            derivApiClient = container.derivApiClient,
+            botEngine = container.multiAgentBotEngine,
+            tradeRepository = container.botTradeRepository,
+            settingsRepository = container.settingsRepository,
+            telegramRepository = container.telegramRepository,
+            sciFiRepository = container.sciFiPlatformRepository,
+            newsRepository = container.newsRepository,
+            centralEngine = container.centralEngine
         )
     )
 
@@ -316,9 +442,48 @@ fun SignalRadarApp(container: AppContainer) {
     val sciFiPersisted by sciFiViewModel.persistedState.collectAsStateWithLifecycle()
     val nowMillis by sciFiViewModel.nowMillis.collectAsStateWithLifecycle()
     val sciFiVoiceAlert by sciFiViewModel.voiceAlertEvent.collectAsStateWithLifecycle()
+    val appSettings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val appRootContext = LocalContext.current
+
+    LaunchedEffect(appSettings.isFlagSecureEnabled) {
+        onFlagSecureChanged(appSettings.isFlagSecureEnabled)
+    }
+
+    LaunchedEffect(securityState, appSettings.isFlagSecureEnabled) {
+        container.centralEngine.updateSecurityLayerState(
+            faceIdEnrolled = securityState.vault.hasFaceId,
+            voiceprintEnrolled = securityState.vault.hasVoiceprint,
+            aes256Active = true,
+            isVaultUnlocked = securityState.isUnlocked,
+            isVaultConfigured = securityState.vault.isFullyConfigured,
+            flagSecureEnabled = appSettings.isFlagSecureEnabled,
+            isDeviceIntegritySafe = securityState.integrityReport.isSafe
+        )
+    }
+
+    LaunchedEffect(
+        appSettings.backgroundMonitorEnabled,
+        appSettings.sentinel24x7ServiceEnabled
+    ) {
+        MarketSentinelScheduler.syncBackgroundExecution(appRootContext, appSettings)
+    }
 
     LaunchedEffect(isSoundEnabled) {
         container.commandCenterAudioEngine.setMuted(!isSoundEnabled)
+    }
+
+    LaunchedEffect(
+        appSettings.externalTtsProvider,
+        appSettings.externalTtsApiKey,
+        appSettings.voiceLocaleTag,
+        appSettings.geminiVoiceName
+    ) {
+        container.commandCenterAudioEngine.updateVoiceSettings(
+            provider = appSettings.externalTtsProvider,
+            apiKey = appSettings.externalTtsApiKey,
+            localeTag = appSettings.voiceLocaleTag,
+            geminiVoiceName = appSettings.geminiVoiceName
+        )
     }
 
     LaunchedEffect(signalState) {
@@ -347,7 +512,16 @@ fun SignalRadarApp(container: AppContainer) {
         lastSpokenSentiment = marketSentiment
     }
 
+    var routeHistory by remember { mutableStateOf<List<String>>(emptyList()) }
+    var scrollRequest by remember { mutableStateOf(0 to 0) }
+    var externalTerminalRunId by remember { mutableIntStateOf(0) }
+    var hasCompletedAgentRoomGreeting by remember { mutableStateOf(false) }
+
     fun navigateTo(route: String) {
+        val prev = currentRoute
+        if (prev != null && prev != route) {
+            routeHistory = (listOf(prev) + routeHistory.filter { it != prev }).take(12)
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -357,25 +531,66 @@ fun SignalRadarApp(container: AppContainer) {
         }
     }
 
+    fun goBackSpatial(): String {
+        val target = routeHistory.firstOrNull()
+        return if (target != null) {
+            routeHistory = routeHistory.drop(1)
+            navController.navigate(target) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+            target
+        } else {
+            val popped = navController.popBackStack()
+            if (popped) {
+                navController.currentBackStackEntry?.destination?.route ?: ROUTE_SIGNAL_ENGINE
+            } else {
+                navigateTo(ROUTE_SIGNAL_ENGINE)
+                ROUTE_SIGNAL_ENGINE
+            }
+        }
+    }
+
+    val mainTabRoutes = remember { AppTabs.map { it.route } }
+    val beastAgent = rememberGlobalBeastAgent(
+        signalViewModel = signalViewModel,
+        sciFiViewModel = sciFiViewModel,
+        audioEngine = container.commandCenterAudioEngine,
+        currentRoute = currentRoute,
+        mainTabRoutes = mainTabRoutes,
+        onNavigateToRoute = ::navigateTo,
+        onGoBack = ::goBackSpatial,
+        onRequestScroll = { dir ->
+            scrollRequest = (scrollRequest.first + 1) to dir
+        },
+        onTerminalRunTriggered = {
+            externalTerminalRunId++
+        },
+        multiAgentBotViewModel = multiAgentBotViewModel,
+        companionAiRepository = container.beastCompanionAiRepository
+    )
+
     GlitchAndShakeWrapper(shockTriggerId = shockEventId) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(ObsidianBg)
         ) {
-            HolographicGridAndScannerBackground()
             val useRail = maxWidth >= 700.dp
 
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
-                containerColor = Color.Transparent,
+                containerColor = ObsidianBg,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
                     if (currentRoute != ROUTE_NEURAL_MESH) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(ObsidianSurface.copy(alpha = 0.82f))
+                                .background(ObsidianSurface)
                                 .statusBarsPadding()
                         ) {
                             MarketSentimentSubconsciousBar(
@@ -388,6 +603,20 @@ fun SignalRadarApp(container: AppContainer) {
                                 TopPillNavigationBar(
                                     currentRoute = currentRoute,
                                     onSelectRoute = ::navigateTo
+                                )
+                            }
+                            if (currentRoute != ROUTE_AI_COMMAND_CENTER) {
+                                GlobalBeastAgentBar(
+                                    beastState = beastAgent.uiState,
+                                    showMainShortcut = currentRoute != ROUTE_SIGNAL_ENGINE,
+                                    showOracleShortcut = currentRoute != ROUTE_THE_ORACLE,
+                                    onToggleHandsFree = beastAgent.toggleHandsFree,
+                                    onGoMainPage = { navigateTo(ROUTE_SIGNAL_ENGINE) },
+                                    onOpenOracle = { navigateTo(ROUTE_THE_ORACLE) },
+                                    onRunTakeCareOfEverything = beastAgent.runTakeCareOfEverything,
+                                    onDismissSentimentWarning = beastAgent.dismissSentimentWarning,
+                                    onSubmitTextCommand = beastAgent.submitTextCommand,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                 )
                             }
                             if (sciFiPersisted.timeLockState.isLocked(nowMillis) && currentRoute != ROUTE_TIME_LOCK) {
@@ -408,7 +637,7 @@ fun SignalRadarApp(container: AppContainer) {
                 ) {
                 if (useRail) {
                     NavigationRail(
-                        containerColor = ObsidianSurface.copy(alpha = 0.78f),
+                        containerColor = ObsidianSurface,
                         contentColor = TextPrimary
                     ) {
                         AppTabs.forEach { tab ->
@@ -438,22 +667,40 @@ fun SignalRadarApp(container: AppContainer) {
 
                 NavHost(
                     navController = navController,
-                    startDestination = ROUTE_HOLOGRAPHIC_DESK,
+                    startDestination = ROUTE_AGENT_ROOM,
                     modifier = Modifier.weight(1f)
                 ) {
-                    composable(ROUTE_HOLOGRAPHIC_DESK) {
-                        HolographicDeskScreen(
+                    composable(ROUTE_AGENT_ROOM) {
+                        AgentRoomScreen(
+                            appSettings = appSettings,
                             signalViewModel = signalViewModel,
                             sciFiViewModel = sciFiViewModel,
+                            multiAgentBotViewModel = multiAgentBotViewModel,
                             audioEngine = container.commandCenterAudioEngine,
-                            onNavigateRoute = { target -> navigateTo(target) }
+                            beastAgent = beastAgent,
+                            hasCompletedInitialGreeting = hasCompletedAgentRoomGreeting,
+                            onMarkInitialGreetingDone = { hasCompletedAgentRoomGreeting = true },
+                            onOpenSignalEngine = { navigateTo(ROUTE_SIGNAL_ENGINE) },
+                            onOpenMultiAgentBot = { navigateTo(ROUTE_MULTI_AGENT_BOT) },
+                            onOpenSettings = { navigateTo(ROUTE_SETTINGS) },
+                            onOpenSciFiHub = { navigateTo(ROUTE_SCIFI_HUB) },
+                            onToggleSentinel24x7 = { enabled ->
+                                settingsViewModel.onSentinel24x7ServiceChanged(appRootContext, enabled)
+                            }
+                        )
+                    }
+                    composable(ROUTE_MULTI_AGENT_BOT) {
+                        MultiAgentBotScreen(
+                            viewModel = multiAgentBotViewModel,
+                            onNavigateToSettings = { navigateTo(ROUTE_SETTINGS) }
                         )
                     }
                     composable(ROUTE_CHAT) {
                         ChatScreen(
                             chatViewModel = internalChatViewModel,
                             signalViewModel = signalViewModel,
-                            audioEngine = container.commandCenterAudioEngine
+                            audioEngine = container.commandCenterAudioEngine,
+                            beastAgent = beastAgent
                         )
                     }
                     composable(ROUTE_THRONE_ROOM) {
@@ -475,7 +722,9 @@ fun SignalRadarApp(container: AppContainer) {
                             onNavigateToLiveChart = { navigateTo(ROUTE_LIVE_CHART) },
                             onNavigateToCurrencyStrength = { navigateTo(ROUTE_CURRENCY_STRENGTH) },
                             onNavigateToNewsImpact = { navigateTo(ROUTE_NEWS_IMPACT) },
-                            onNavigateToSafetyFilters = { navigateTo(ROUTE_SAFETY_FILTERS) }
+                            onNavigateToSafetyFilters = { navigateTo(ROUTE_SAFETY_FILTERS) },
+                            onNavigateToOracle = { navigateTo(ROUTE_THE_ORACLE) },
+                            scrollRequest = scrollRequest
                         )
                     }
                     composable(ROUTE_LIVE_CHART) {
@@ -501,12 +750,9 @@ fun SignalRadarApp(container: AppContainer) {
                             viewModel = signalViewModel,
                             audioEngine = container.commandCenterAudioEngine,
                             sciFiViewModel = sciFiViewModel,
-                            onNavigateToSettings = { navigateTo(ROUTE_SETTINGS) },
-                            onNavigateToScanner = { navigateTo(ROUTE_SIGNAL_ENGINE) },
-                            onNavigateToNews = { navigateTo(ROUTE_NEWS_IMPACT) },
-                            onNavigateToCurrencyStrength = { navigateTo(ROUTE_CURRENCY_STRENGTH) },
-                            onNavigateToSafetyFilters = { navigateTo(ROUTE_SAFETY_FILTERS) },
-                            onNavigateToLiveChart = { navigateTo(ROUTE_LIVE_CHART) }
+                            beastAgent = beastAgent,
+                            scrollRequest = scrollRequest,
+                            externalTerminalRunId = externalTerminalRunId
                         )
                     }
                     composable(ROUTE_SCIFI_HUB) {
@@ -583,7 +829,11 @@ fun SignalRadarApp(container: AppContainer) {
                         ChartAnalyzerScreen(viewModel = chartViewModel)
                     }
                     composable(ROUTE_SETTINGS) {
-                        SettingsScreen(viewModel = settingsViewModel)
+                        SettingsScreen(
+                            viewModel = settingsViewModel,
+                            audioEngine = container.commandCenterAudioEngine,
+                            securityViewModel = securityViewModel
+                        )
                     }
                     composable(ROUTE_NEURAL_MESH) {
                         NeuralScreen(
@@ -594,6 +844,21 @@ fun SignalRadarApp(container: AppContainer) {
             }
         }
     }
+    }
+
+    if (securityState.showFirstTimeSetupModal && currentRoute != ROUTE_SETTINGS) {
+        FirstTimeSecuritySetupDialog(
+            hasFace = securityState.vault.hasFaceId,
+            hasVoice = securityState.vault.hasVoiceprint,
+            hasPassword = securityState.vault.hasPassword,
+            onGoToSecuritySettings = {
+                securityViewModel.dismissFirstTimeSetupModal(dismissPermanently = false)
+                navigateTo(ROUTE_SETTINGS)
+            },
+            onDismissForNow = {
+                securityViewModel.dismissFirstTimeSetupModal(dismissPermanently = true)
+            }
+        )
     }
 }
 

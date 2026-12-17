@@ -13,43 +13,65 @@ window.SamerScreensSecondary = (function () {
     return Number(val).toFixed(dec ?? 2);
   }
 
+  function isBlockedSignal(signal) {
+    if (!signal) return false;
+    return Boolean(
+      signal.isBlockedByGatekeepers ||
+      signal.gatekeeperStatus === 'BLOCKED' ||
+      (signal.safetyPassedCount ?? 0) <= 2
+    );
+  }
+
   function renderSafetyFilters(container, state) {
     container.replaceChildren();
     const { signal } = state;
+    if (window.SamerScreensPrimary?.renderLiveEightGatekeepersBoard) {
+      container.appendChild(window.SamerScreensPrimary.renderLiveEightGatekeepersBoard(signal));
+      return;
+    }
 
-    const card = el('div', 'card glow');
+    const passed = signal?.safetyPassedCount ?? 0;
+    const total = signal?.safetyFilters?.length || 5;
+    const blocked = isBlockedSignal(signal);
+    const isWarn = !blocked && (signal?.gatekeeperStatus === 'WARNING' || passed === 4);
+    const isMed = !blocked && (signal?.gatekeeperStatus === 'MEDIUM_RISK' || passed === 3);
+    const card = el('div', `card ${blocked ? 'bearish' : isWarn || isMed ? 'amber' : 'glow'}`);
     const hdr = el('div', 'row-between');
-    hdr.appendChild(el('div', 'section-title', '🛡️ فلاتر الأمان الذهبية السبعة (7 Safety Filters)'));
+    hdr.appendChild(el('div', 'section-title', '🛡️ لوحة الفلاتر الحية • 5 فلاتر أساسية (24/7)'));
     if (signal) {
-      const passed = signal.safetyPassedCount;
-      hdr.appendChild(el('span', `badge ${passed >= 5 ? 'bull' : 'amber'} num`, `${passed}/7 ناجح`));
+      hdr.appendChild(el('span', `badge ${blocked ? 'bear' : isWarn || isMed ? 'amber' : 'bull'} num`, `${passed}/${total} ناجح`));
     }
     card.appendChild(hdr);
-    card.appendChild(el('p', 'muted', 'يتم فحص جميع الفلاتر السبعة تلقائياً خلف الكواليس قبل اعتماد أي إشارة تداول.'));
+    card.appendChild(el('p', 'muted', 'يتم فحص الفلاتر الخمسة تلقائياً: 5/5 نظيفة، 4/5 تنبيه، 3/5 مخاطرة متوسطة.'));
 
     if (signal?.safetyFilters?.length) {
       signal.safetyFilters.forEach((f) => {
         const row = el('div', 'filter-row');
         const left = el('div');
         left.appendChild(el('strong', '', `${f.id}. ${f.nameArabic}`));
-        const right = el('span', `badge ${f.passed ? 'bull' : 'bear'}`, `${f.passed ? '✅' : '⚠️'} ${f.detailArabic}`);
+        const right = el('span', `badge ${f.passed ? 'bull' : 'bear'}`, `${f.passed ? '✅' : '❌'} ${f.detailArabic}`);
         row.append(left, right);
         card.appendChild(row);
       });
     } else {
-      card.appendChild(el('div', 'muted', 'قم بتوليد إشارة لعرض حالة الفلاتر السبعة.'));
+      card.appendChild(el('div', 'muted', 'قم بتوليد إشارة لعرض حالة الفلاتر الخمسة.'));
     }
 
     container.appendChild(card);
   }
 
   function buildBeastDetailedWhyExplanation(signal) {
+    if (isBlockedSignal(signal)) {
+      return `⏸️ الفلاتر غير مكتملة (${signal.safetyPassedCount ?? 0}/5)`;
+    }
     const ind = signal.indicators;
     const d = signal.instrument.decimals;
     const act = signal.direction === 'BULLISH' ? 'شراء (BUY)' : signal.direction === 'BEARISH' ? 'بيع (SELL)' : 'انتظار (WAIT)';
-    const ema200Rel = signal.currentPrice >= ind.ema200
-      ? `أعلى المتوسط العام EMA 200 (${formatP(ind.ema200, d)}) مما يدعم النظرة الصاعدة`
-      : `أسفل المتوسط العام EMA 200 (${formatP(ind.ema200, d)}) مما يضع ضغطاً بيعياً`;
+    const m15Ema = Number.isFinite(ind.ema50M15) ? ind.ema50M15 : ind.ema50;
+    const m15Bull = signal.direction === 'BULLISH' ? ind.isM15Ema50Aligned : signal.currentPrice >= m15Ema;
+    const ema50Rel = m15Bull
+      ? `صاعد أعلى EMA 50 على فريم 15 دقيقة (${formatP(m15Ema, d)})`
+      : `أسفل EMA 50 على فريم 15 دقيقة (${formatP(m15Ema, d)})`;
     const emaCross = ind.ema20 >= ind.ema50
       ? 'متوسط EMA 20 يتمركز فوق EMA 50 بزخم صاعد'
       : 'متوسط EMA 20 يتمركز أسفل EMA 50 بضغط هابط';
@@ -64,16 +86,19 @@ window.SamerScreensSecondary = (function () {
       : 'نطاق متعادل';
     const macdState = ind.macdLine >= ind.macdSignal ? 'إيجابي أعلى خط الإشارة' : 'سلبي أسفل خط الإشارة';
     const failed = (signal.safetyFilters || []).filter((f) => !f.passed).map((f) => f.nameArabic);
+    const total = signal.safetyFilters?.length || 5;
     const filterSummary = failed.length === 0
-      ? `جميع الفلاتر السبعة الذهبية متوافقة بنجاح (${signal.safetyPassedCount}/7).`
-      : `نجح ${signal.safetyPassedCount}/7 فلاتر، مع تنبيه على: ${failed.join('، ')}.`;
+      ? `جميع الفلاتر الخمسة متوافقة بنجاح (${signal.safetyPassedCount}/${total}).`
+      : signal.safetyPassedCount === 4
+      ? `⚠️ تنبيه (${signal.safetyPassedCount}/${total}) — الشرط الناقص: ${failed.join('، ')}.`
+      : `⚠️ مخاطرة متوسطة (Medium Risk) — نجح ${signal.safetyPassedCount}/${total} فلاتر، الناقص: ${failed.join('، ')}.`;
 
     return [
       `بيست يوضح سبب توصية ${act} على ${signal.instrument.symbol} (${signal.timeframe.shortLabel}) بنسبة ثقة ${signal.confidencePercent}%:`,
-      `• الاتجاه العام: السعر ${ema200Rel}، و${emaCross}.`,
-      `• القوة والزخم: مؤشر ADX عند ${ind.adx14.toFixed(1)} (${ind.adxLabelArabic})، ومؤشر RSI عند ${ind.rsi14.toFixed(1)} (${rsiState}).`,
+      `• الاتجاه المخفف: السعر ${ema50Rel}، و${emaCross}.`,
+      `• القوة والزخم: مؤشر ADX (≥ 15) عند ${ind.adx14.toFixed(1)} (${ind.adxLabelArabic})، ومؤشر RSI عند ${ind.rsi14.toFixed(1)} (${rsiState}).`,
       `• الزخم السعري MACD: ${macdState}، مع مؤشر خوف وطمع ${ind.fearGreedScore} (${ind.fearGreedLabelArabic}).`,
-      `• فلاتر الأمان: ${filterSummary}`
+      `• الفلاتر الأساسية: ${filterSummary}`
     ].join('\n');
   }
 
@@ -88,9 +113,11 @@ window.SamerScreensSecondary = (function () {
       isSoundEnabled,
       airplaneKey,
       beastListening,
+      beastSpeaking,
       beastReplyBubble,
       lastHeardTranscript,
       voiceError,
+      beastSentimentWarning,
       showDetailedWhy
     } = state;
 
@@ -114,9 +141,15 @@ window.SamerScreensSecondary = (function () {
     titleBadgeRow.style.alignItems = 'center';
     titleBadgeRow.style.gap = '8px';
     titleBadgeRow.appendChild(el('div', 'section-title', '🧠 BEAST • بيست'));
-    titleBadgeRow.appendChild(el('span', `badge ${beastListening ? 'bull' : 'teal'}`, beastListening ? 'LIVE VOICE' : 'AI'));
+    titleBadgeRow.appendChild(
+      el(
+        'span',
+        `badge ${beastSpeaking ? 'amber' : beastListening ? 'bull' : 'teal'}`,
+        beastSpeaking ? 'SPEAKING' : beastListening ? 'LIVE VOICE' : 'AI'
+      )
+    );
     titleWrap.appendChild(titleBadgeRow);
-    titleWrap.appendChild(el('div', 'muted', 'المساعد الصوتي التفاعلي بدون كبس + الصوت السينمائي'));
+    titleWrap.appendChild(el('div', 'muted', 'المساعد الصوتي التفاعلي بدون كبس + حماية ضد الصدى'));
 
     const actionIcons = el('div');
     actionIcons.style.display = 'flex';
@@ -133,18 +166,20 @@ window.SamerScreensSecondary = (function () {
     hdrCard.appendChild(hdrTop);
 
     // BEAST Voice Status & Greeting Card
-    const beastCard = el('div', `card ${beastListening ? 'bullish' : ''}`);
+    const beastCard = el('div', `card ${beastListening && !beastSpeaking ? 'bullish' : ''}`);
     beastCard.style.marginTop = '10px';
     beastCard.style.cursor = 'pointer';
     beastCard.onclick = () => actions.activateBeastHandsFree();
-    const micStatusText = beastListening
+    const micStatusText = beastSpeaking
+      ? '🔇 الميكروفون مكتوم مؤقتاً أثناء نطق بيست (حماية من الصدى 2ث)'
+      : beastListening
       ? '🎙️ بيست يستمع الآن باستمرار (بدون كبس)...'
       : voiceError
       ? '🎙️ بيست جاهز (الميكروفون غير متاح)'
       : '🎙️ اضغط في أي مكان لتفعيل الاستماع المستمر';
     const micHdr = el('div', 'section-title', micStatusText);
     micHdr.style.fontSize = '13.5px';
-    micHdr.style.color = beastListening ? '#22F5A8' : '#FFD166';
+    micHdr.style.color = beastSpeaking ? '#FFD166' : beastListening ? '#22F5A8' : '#FFD166';
     beastCard.appendChild(micHdr);
     beastCard.appendChild(el('div', '', beastReplyBubble));
     if (lastHeardTranscript) {
@@ -154,9 +189,18 @@ window.SamerScreensSecondary = (function () {
       el(
         'div',
         'muted',
-        voiceError || 'الأوامر الصوتية: «افتح الإعدادات» • «افتح الماسح» • «افتح الأخبار» • «حلل الذهب» • «انزل لتحت»'
+        voiceError || 'الأوامر المرنة: «اهتم بكل شيء» • «لماذا 3800؟» • «دروس الخسائر» • «شغل عين الصقر»'
       )
     );
+    if (beastSentimentWarning) {
+      const sentBox = el('div', 'card amber', `🪞 مرآة المشاعر: ${beastSentimentWarning}`);
+      sentBox.style.marginTop = '8px';
+      sentBox.onclick = (e) => {
+        e.stopPropagation();
+        actions.dismissSentimentWarning?.();
+      };
+      beastCard.appendChild(sentBox);
+    }
     hdrCard.appendChild(beastCard);
 
     // Quick Pairs
@@ -179,39 +223,61 @@ window.SamerScreensSecondary = (function () {
     });
     hdrCard.appendChild(qTfs);
 
+    const btnGrid = el('div', 'grid-2');
+    btnGrid.style.marginTop = '12px';
     const genBtn = el('button', 'btn-primary', isThinking ? '⏳ بيست يحلل السوق الآن...' : '⚡ توليد إشارة وتحليل حي');
-    genBtn.style.width = '100%';
-    genBtn.style.marginTop = '12px';
     genBtn.onclick = () => actions.generateInCommandCenter();
-    hdrCard.appendChild(genBtn);
+    const autoBtn = el('button', 'btn-gold', '🧠 اهتم بكل شيء (Autopilot)');
+    autoBtn.onclick = () => actions.runTakeCareOfEverything?.();
+    btnGrid.append(genBtn, autoBtn);
+    hdrCard.appendChild(btnGrid);
     mainCol.appendChild(hdrCard);
 
-    // 1B. Live Market Analysis Structured Card (التحليل الحي)
+    // 1B. Live Market Analysis Structured Card (blocked only when <= 2/5 filters pass)
+    const signalBlocked = isBlockedSignal(signal);
     if (signal) {
-      const dirWord = signal.direction === 'BULLISH' ? 'صاعد' : signal.direction === 'BEARISH' ? 'هابط' : 'متذبذب';
-      const recWord = signal.direction === 'BULLISH' ? 'شراء' : signal.direction === 'BEARISH' ? 'بيع' : 'انتظار';
-      const dirCls = signal.direction === 'BULLISH' ? 'bullish' : signal.direction === 'BEARISH' ? 'bearish' : 'amber';
-      const liveCard = el('div', `card ${dirCls}`);
-      liveCard.appendChild(el('div', 'section-title', 'التحليل الحي للسوق — BEAST'));
-      const box = el('div', 'metric-box');
-      box.style.textAlign = 'right';
-      box.style.marginTop = '8px';
-      box.style.display = 'flex';
-      box.style.flexDirection = 'column';
-      box.style.gap = '6px';
-      box.appendChild(el('strong', '', `📊 التحليل الحالي: ${signal.instrument.symbol} على فريم ${signal.timeframe.shortLabel}`));
-      box.appendChild(el('strong', '', `📈 الاتجاه: ${dirWord}`));
-      box.appendChild(el('strong', '', `🛡️ حالة الفلاتر: ${signal.safetyPassedCount}/7 ناجحة`));
-      box.appendChild(el('strong', '', `🎯 التوصية: ${recWord} (${signal.confidencePercent}%)`));
-      liveCard.appendChild(box);
-      mainCol.appendChild(liveCard);
+      if (signalBlocked) {
+        const blockedCard = el('div', 'card bearish');
+        blockedCard.appendChild(el('div', 'section-title', '⏸️ الفلاتر غير مكتملة'));
+        blockedCard.appendChild(
+          el(
+            'div',
+            'muted',
+            `الفلاتر الأساسية: ${signal.safetyPassedCount ?? 0}/5 ناجح — يلزم نجاح 3/5 فلاتر على الأقل لفتح التحليل.`
+          )
+        );
+        mainCol.appendChild(blockedCard);
+      } else {
+        const dirWord = signal.direction === 'BULLISH' ? 'صاعد' : signal.direction === 'BEARISH' ? 'هابط' : 'متذبذب';
+        const recWord = signal.direction === 'BULLISH' ? 'شراء' : signal.direction === 'BEARISH' ? 'بيع' : 'انتظار';
+        const isWarn = signal.gatekeeperStatus === 'WARNING' || signal.safetyPassedCount === 4;
+        const isMed = signal.gatekeeperStatus === 'MEDIUM_RISK' || signal.safetyPassedCount === 3;
+        const dirCls = isWarn || isMed ? 'amber' : signal.direction === 'BULLISH' ? 'bullish' : signal.direction === 'BEARISH' ? 'bearish' : 'amber';
+        const statusSuffix = isWarn ? ' • ⚠️ تنبيه (4/5)' : isMed ? ' • ⚠️ مخاطرة متوسطة' : '';
+        const liveCard = el('div', `card ${dirCls}`);
+        liveCard.appendChild(el('div', 'section-title', 'التحليل الحي للسوق — BEAST'));
+        const box = el('div', 'metric-box');
+        box.style.textAlign = 'right';
+        box.style.marginTop = '8px';
+        box.style.display = 'flex';
+        box.style.flexDirection = 'column';
+        box.style.gap = '6px';
+        box.appendChild(el('strong', '', `📊 التحليل الحالي: ${signal.instrument.symbol} على فريم ${signal.timeframe.shortLabel}`));
+        box.appendChild(el('strong', '', `📈 الاتجاه: ${dirWord}`));
+        box.appendChild(el('strong', '', `🛡️ حالة الفلاتر: ${signal.safetyPassedCount}/5 ناجحة${statusSuffix}`));
+        box.appendChild(el('strong', '', `🎯 التوصية: ${recWord} (${signal.confidencePercent}%)`));
+        liveCard.appendChild(box);
+        mainCol.appendChild(liveCard);
+      }
     }
 
-    // 1C. Deep Market Power Cards (Pulse Meter, Multi-Dim Prediction, Kinetic Memory)
-    window.SamerScreensPrimary?.renderDeepMarketPowerCards?.(mainCol, state);
+    // 1C. Deep Market Power Cards (hidden when Gatekeepers block)
+    if (!signalBlocked) {
+      window.SamerScreensPrimary?.renderDeepMarketPowerCards?.(mainCol, state);
+    }
 
-    // 2. Glowing Circular Confidence Meter (Green 90%+, Yellow 70-89%) + 360° Radar
-    if (signal) {
+    // 2. Glowing Circular Confidence Meter (hidden when Gatekeepers block)
+    if (signal && !signalBlocked) {
       const conf = signal.confidencePercent;
       const meterColor = conf >= 90 ? '#22F5A8' : conf >= 70 ? '#FACC15' : signal.direction === 'BEARISH' ? '#FF596B' : '#FFC145';
       const tierLabel = conf >= 90 ? 'ثقة ذهبية فائقة (90%+)' : conf >= 70 ? 'ثقة قوية (70% - 89%)' : 'ثقة حذرة (< 70%)';
@@ -273,10 +339,18 @@ window.SamerScreensSecondary = (function () {
     simCard.appendChild(simHdr);
 
     if (!simulatedTrade) {
-      simCard.appendChild(el('p', 'muted', 'افتح صفقة افتراضية فورية بناءً على الإشارة الحالية وتابعها لحظياً حتى تضرب الهدف أو وقف الخسارة.'));
+      simCard.appendChild(
+        el(
+          'p',
+          'muted',
+          signalBlocked
+            ? '⏸️ الفلاتر غير مكتملة (يلزم 3/5 على الأقل) — محاكي الصفقات متوقف مؤقتاً.'
+            : 'افتح صفقة افتراضية فورية بناءً على الإشارة الحالية وتابعها لحظياً حتى تضرب الهدف أو وقف الخسارة.'
+        )
+      );
       const simBtn = el('button', 'btn-gold', '▶ محاكاة صفقة (Simulate Trade)');
       simBtn.style.width = '100%';
-      simBtn.disabled = !signal;
+      simBtn.disabled = !signal || signalBlocked;
       simBtn.onclick = () => actions.openSimulatedTrade();
       simCard.appendChild(simBtn);
     } else {
@@ -387,8 +461,8 @@ window.SamerScreensSecondary = (function () {
     });
     mainCol.appendChild(eyeCard);
 
-    // 5. Why This Decision? + Interactive "لماذا؟ (Why?)" Button
-    if (signal) {
+    // 5. Why This Decision? + Interactive "لماذا؟ (Why?)" Button (hidden when Gatekeepers block)
+    if (signal && !signalBlocked) {
       const ind = signal.indicators;
       const whyCard = el('div', 'card');
       const whyHdr = el('div', 'row-between');
@@ -398,14 +472,17 @@ window.SamerScreensSecondary = (function () {
       whyHdr.appendChild(whyBtn);
       whyCard.appendChild(whyHdr);
 
-      const emaRel = signal.currentPrice >= ind.ema200 ? 'صاعد أعلى EMA 200' : 'هابط أسفل EMA 200';
+      const m15Ema = Number.isFinite(ind.ema50M15) ? ind.ema50M15 : ind.ema50;
+      const emaRel = ind.isM15Ema50Aligned || signal.currentPrice >= m15Ema
+        ? 'متوافق مع EMA 50 (15m)'
+        : 'أسفل EMA 50 (15m)';
       const trend = ind.ema20 >= ind.ema50 ? 'اتجاه المتوسطات صاعد' : 'اتجاه المتوسطات هابط';
       const reason =
         signal.direction === 'BULLISH'
-          ? `اختار بيست الشراء (BUY) لأن ${trend}، ومؤشر EMA 200 (${emaRel})، ومؤشر ADX عند ${ind.adx14.toFixed(1)} مع توافق فلاتر الأمان.`
+          ? `اختار بيست الشراء (BUY) لأن ${trend}، و${emaRel}، ومؤشر ADX (≥ 15) عند ${ind.adx14.toFixed(1)} مع اجتياز ${signal.safetyPassedCount}/5 فلاتر.`
           : signal.direction === 'BEARISH'
-          ? `اختار بيست البيع (SELL) لأن ${trend}، ومؤشر EMA 200 (${emaRel})، ومؤشر ADX عند ${ind.adx14.toFixed(1)} تحت ضغط بيعي واضح.`
-          : `نصح بيست بالانتظار (WAIT) لأن الزخم متوازن حالياً (${emaRel}) ويفضل انتظار تأكيد أوضح من الفلاتر السبعة.`;
+          ? `اختار بيست البيع (SELL) لأن ${trend}، و${emaRel}، ومؤشر ADX (≥ 15) عند ${ind.adx14.toFixed(1)} تحت ضغط بيعي واضح.`
+          : `نصح بيست بالانتظار (WAIT) لأن الزخم متوازن حالياً (${emaRel}) بانتظار كسر أوضح.`;
       whyCard.appendChild(el('p', '', reason));
 
       if (showDetailedWhy) {
@@ -423,16 +500,17 @@ window.SamerScreensSecondary = (function () {
     sideCard.style.zIndex = '2';
     sideCard.appendChild(el('div', 'section-title', '📘 دليل التطبيق والمميزات'));
     sideCard.appendChild(el('h4', '', 'ما هو هذا التطبيق؟'));
-    sideCard.appendChild(el('p', 'muted', 'أداة تحليل ذكية تراقب الأسواق المباشرة وتحسب المؤشرات الفنية وفلاتر الأمان السبعة لاتخاذ قرار تداول مدروس.'));
+    sideCard.appendChild(el('p', 'muted', 'أداة تحليل ذكية تراقب الأسواق المباشرة وتحسب المؤشرات الفنية والفلاتر الخمسة المرنة على مدار 24/7 لاتخاذ قرار تداول مدروس.'));
 
     sideCard.appendChild(el('h4', '', 'كيف تستخدمه؟'));
-    ['1. اختر الزوج والفريم الزمني المناسب.', '2. اضغط على «توليد إشارة» وشاهد التفكير الحي والرادار.', '3. ادخل الصفقة بلوت مناسب (مثل 0.01) مع الهدف ووقف الخسارة.'].forEach((step) => {
+    ['1. اختر الزوج والفريم الزمني المناسب.', '2. تأكد من اجتياز 3/5 فلاتر على الأقل (5/5 نظيفة، 4/5 تنبيه، 3/5 مخاطرة متوسطة).', '3. ادخل الصفقة بلوت مناسب مع الهدف ووقف الخسارة.'].forEach((step) => {
       sideCard.appendChild(el('div', 'filter-row', step));
     });
 
     sideCard.appendChild(el('h4', '', 'المميزات الرئيسية'));
     [
-      '7 فلاتر ذهبية (Golden Filters)',
+      '5 فلاتر أساسية مرنة (24/7 بدون حجب العطلة)',
+      'توافق EMA 50 (15m) + ADX ≥ 15',
       'البث التلقائي (Auto-Pilot)',
       'تنبيهات تيليجرام (Telegram Alerts)',
       'درع الأخبار 30 دقيقة (News Shield)',
@@ -541,6 +619,41 @@ window.SamerScreensSecondary = (function () {
     dTokInput.oninput = (e) => actions.updateSetting('derivApiToken', e.target.value);
     derivGrid.append(dAppInput, dTokInput);
 
+    const isLiveBot = settings.derivAccountMode === 'LIVE';
+    const botModeLabel = el('label', 'filter-row');
+    botModeLabel.style.marginTop = '10px';
+    botModeLabel.style.borderColor = isLiveBot ? '#FF596B' : '#233240';
+    botModeLabel.appendChild(
+      el(
+        'span',
+        '',
+        isLiveBot ? 'وضع بوت Deriv: LIVE حقيقي (تنفيذ فعلي)' : 'وضع بوت Deriv: DEMO تجريبي (آمن)'
+      )
+    );
+    const botModeChk = el('input');
+    botModeChk.type = 'checkbox';
+    botModeChk.checked = isLiveBot;
+    botModeChk.onchange = (e) =>
+      actions.updateSetting('derivAccountMode', e.target.checked ? 'LIVE' : 'DEMO');
+    botModeLabel.appendChild(botModeChk);
+
+    const stakeGrid = el('div', 'grid-2');
+    stakeGrid.style.marginTop = '10px';
+    const scStake = el('input', 'input-field num');
+    scStake.type = 'number';
+    scStake.step = '0.5';
+    scStake.placeholder = 'مبلغ السكالبر 5m ($)';
+    scStake.value = String(settings.scalperStakeUsd ?? 1.0);
+    scStake.oninput = (e) => actions.updateSetting('scalperStakeUsd', Number(e.target.value) || 1.0);
+
+    const swStake = el('input', 'input-field num');
+    swStake.type = 'number';
+    swStake.step = '0.5';
+    swStake.placeholder = 'مبلغ السوينغ 15m ($)';
+    swStake.value = String(settings.swingStakeUsd ?? 5.0);
+    swStake.oninput = (e) => actions.updateSetting('swingStakeUsd', Number(e.target.value) || 5.0);
+    stakeGrid.append(scStake, swStake);
+
     const freeCheckLabel = el('label', 'filter-row');
     freeCheckLabel.style.marginTop = '10px';
     freeCheckLabel.appendChild(el('span', '', 'استخدام البيانات المجانية المباشرة دائماً'));
@@ -555,7 +668,7 @@ window.SamerScreensSecondary = (function () {
     testBtn.style.marginTop = '10px';
     testBtn.onclick = () => actions.saveAndTestProvider();
 
-    apiCard.append(tdInput, derivGrid, freeCheckLabel, testBtn);
+    apiCard.append(tdInput, derivGrid, botModeLabel, stakeGrid, freeCheckLabel, testBtn);
     if (testProviderMsg) {
       const msgBox = el('div', `card ${testProviderMsg.ok ? 'bullish' : 'bearish'}`, testProviderMsg.text);
       msgBox.style.marginTop = '10px';
@@ -590,6 +703,87 @@ window.SamerScreensSecondary = (function () {
       tgCard.appendChild(msgBox);
     }
     container.appendChild(tgCard);
+
+    // 2.5 Beast Human Voice Settings (Neural/Natural + External TTS)
+    const voiceCard = el('div', 'card');
+    voiceCard.appendChild(el('div', 'section-title', '🎙️ صوت المساعد البشري (بيست)'));
+    voiceCard.appendChild(
+      el(
+        'p',
+        'muted',
+        'اختيار تلقائي لأفضل صوت عربي عصبي (Neural/Natural) بسرعة 0.9 ونبرة 1.0، مع إمكانية ربط ElevenLabs أو Google Cloud TTS.'
+      )
+    );
+
+    const ttsProvRow = el('div', 'grid-3');
+    ttsProvRow.style.margin = '10px 0';
+    [
+      ['AUTO', 'تلقائي / العصبي'],
+      ['ELEVENLABS', 'ElevenLabs'],
+      ['GOOGLE_CLOUD', 'Google Cloud']
+    ].forEach(([key, label]) => {
+      const btn = el(
+        'button',
+        `btn-outline ${(settings.externalTtsProvider || 'AUTO') === key ? 'active' : ''}`,
+        label
+      );
+      btn.onclick = () => actions.updateSetting('externalTtsProvider', key);
+      ttsProvRow.appendChild(btn);
+    });
+    voiceCard.appendChild(ttsProvRow);
+
+    const localeRow = el('div', 'grid-2');
+    localeRow.style.marginBottom = '10px';
+    [
+      ['ar-SA', 'العربية السعودية (ar-SA)'],
+      ['ar-EG', 'العربية المصرية (ar-EG)']
+    ].forEach(([tag, label]) => {
+      const btn = el(
+        'button',
+        `btn-outline ${(settings.voiceLocale || 'ar-SA') === tag ? 'active' : ''}`,
+        label
+      );
+      btn.onclick = () => actions.updateSetting('voiceLocale', tag);
+      localeRow.appendChild(btn);
+    });
+    voiceCard.appendChild(localeRow);
+
+    const ttsKeyInput = el('input', 'input-field');
+    ttsKeyInput.type = 'password';
+    ttsKeyInput.placeholder = 'External TTS API Key — ElevenLabs أو Google Cloud (اختياري)';
+    ttsKeyInput.value = settings.externalTtsApiKey || '';
+    ttsKeyInput.oninput = (e) => actions.updateSetting('externalTtsApiKey', e.target.value);
+    voiceCard.appendChild(ttsKeyInput);
+
+    const vStatus = window.SamerEffects.getVoiceStatus
+      ? window.SamerEffects.getVoiceStatus()
+      : { engineLabel: 'صوت المتصفح (ar-SA)', voiceName: 'افتراضي', rate: 0.9, pitch: 1.0 };
+
+    const vInfoBox = el('div', 'card');
+    vInfoBox.style.marginTop = '10px';
+    const vInfoRow = el('div', 'row-between');
+    const vLeft = el('div');
+    vLeft.appendChild(el('div', 'badge gold', vStatus.engineLabel));
+    const vSub = el('div', 'muted', `الصوت النشط: ${vStatus.voiceName}`);
+    vSub.style.marginTop = '6px';
+    vLeft.appendChild(vSub);
+    vInfoRow.appendChild(vLeft);
+    vInfoRow.appendChild(el('span', 'badge bull num', `Rate ${vStatus.rate} • Pitch ${vStatus.pitch}`));
+    vInfoBox.appendChild(vInfoRow);
+    if (vStatus.lastError) {
+      const errTxt = el('div', 'muted', `⚠️ ${vStatus.lastError}`);
+      errTxt.style.color = '#FF596B';
+      errTxt.style.marginTop = '6px';
+      vInfoBox.appendChild(errTxt);
+    }
+    voiceCard.appendChild(vInfoBox);
+
+    const testVoiceBtn = el('button', 'btn-outline', '🔊 تجربة صوت بيست الآن');
+    testVoiceBtn.style.width = '100%';
+    testVoiceBtn.style.marginTop = '10px';
+    testVoiceBtn.onclick = () => actions.testBeastVoice();
+    voiceCard.appendChild(testVoiceBtn);
+    container.appendChild(voiceCard);
 
     // 3. Risk Calculator & Engine Defaults
     const riskCard = el('div', 'card');
@@ -651,19 +845,27 @@ window.SamerScreensSecondary = (function () {
     if (signal) {
       const ind = signal.indicators;
       const d = signal.instrument.decimals;
-      if (stepsToShow >= 2) lines.push([`🧮 Calculating RSI (${ind.rsi14.toFixed(1)}), ADX (${ind.adx14.toFixed(1)}), EMA 200 (${formatP(ind.ema200, d)})...`, '#1FF2CC']);
+      const blocked = isBlockedSignal(signal);
+      if (stepsToShow >= 2) {
+        const m15Val = Number.isFinite(ind.ema50M15) ? ind.ema50M15 : ind.ema50;
+        lines.push([`🧮 Calculating RSI (${ind.rsi14.toFixed(1)}), ADX >= 15 (${ind.adx14.toFixed(1)}), EMA 50 15m (${formatP(m15Val, d)})...`, '#1FF2CC']);
+      }
       if (stepsToShow >= 3) {
-        const f1 = signal.safetyFilters.find((f) => f.id === 1)?.passed ? '✅' : '⚠️';
-        const f2 = signal.safetyFilters.find((f) => f.id === 2)?.passed ? '✅' : '⚠️';
-        const f6 = signal.safetyFilters.find((f) => f.id === 6)?.passed ? '✅' : '⚠️';
-        lines.push([`🛡️ Checking Golden Filters: Fake-out ${f1}, Stop Hunt ${f2}, Strong Candle ${f6} (${signal.safetyPassedCount}/7)`, '#FFD166']);
+        const f1 = signal.safetyFilters.find((f) => f.id === 1)?.passed ? '✅' : '❌';
+        const f3 = signal.safetyFilters.find((f) => f.id === 3)?.passed ? '✅' : '❌';
+        const f5 = signal.safetyFilters.find((f) => f.id === 5)?.passed ? '✅' : '❌';
+        lines.push([`🛡️ Checking 5 Core Filters (24/7): Fake-out ${f1}, Candle ${f3}, R:R ${f5} (${signal.safetyPassedCount}/5)`, blocked ? '#FF596B' : '#FFD166']);
       }
       if (stepsToShow >= 4) {
-        const act = signal.direction === 'BULLISH' ? 'BUY (شراء)' : signal.direction === 'BEARISH' ? 'SELL (بيع)' : 'WAIT (انتظار)';
-        const col = signal.direction === 'BULLISH' ? '#22F5A8' : signal.direction === 'BEARISH' ? '#FF596B' : '#FFC145';
-        lines.push([`🎯 Decision: ${act} with ${signal.confidencePercent}% confidence.`, col]);
+        if (blocked) {
+          lines.push([`⏸️ الفلاتر غير مكتملة (${signal.safetyPassedCount ?? 0}/5) — Execution Blocked.`, '#FF596B']);
+        } else {
+          const act = signal.direction === 'BULLISH' ? 'BUY (شراء)' : signal.direction === 'BEARISH' ? 'SELL (بيع)' : 'WAIT (انتظار)';
+          const col = signal.direction === 'BULLISH' ? '#22F5A8' : signal.direction === 'BEARISH' ? '#FF596B' : '#FFC145';
+          lines.push([`🎯 Decision: ${act} with ${signal.confidencePercent}% confidence.`, col]);
+        }
       }
-      if (stepsToShow >= 5) {
+      if (stepsToShow >= 5 && !blocked) {
         lines.push([`💰 Risk Management: Target ${formatP(signal.takeProfit, d)}, Stop Loss ${formatP(signal.stopLoss, d)}, Lot ${Number(state.recommendedLotSize).toFixed(2)}.`, '#FFFFFF']);
       }
     }
@@ -690,6 +892,26 @@ window.SamerScreensSecondary = (function () {
         type: 'UNRECOGNIZED',
         message: 'يرجى كتابة أو نطق طلب التحليل، مثل: «حلل الذهب 15 دقيقة» أو «حلل اليورو 5 دقائق».'
       };
+    }
+
+    const whyPrice = fx.parsePriceWhyQuery ? fx.parsePriceWhyQuery(rawText) : null;
+    if (whyPrice !== null) {
+      return { type: 'WHY_PRICE_LEVEL', price: whyPrice, rawQuery: rawText };
+    }
+
+    if (
+      norm.includes('دروس الخسائر') ||
+      norm.includes('اخطائي') ||
+      norm.includes('التعلم من الاخطاء') ||
+      norm.includes('my mistakes') ||
+      norm.includes('learning lesson') ||
+      norm.includes('loss lesson')
+    ) {
+      return { type: 'SHOW_LESSONS' };
+    }
+
+    if (norm === 'لماذا' || norm === 'لماذا؟' || norm === 'why' || norm.includes('لماذا هذا القرار') || norm.includes('اشرح السبب')) {
+      return { type: 'EXPLAIN_WHY' };
     }
 
     const detectedPair = fx.parseVoicePairSymbol(norm);
@@ -733,12 +955,46 @@ window.SamerScreensSecondary = (function () {
 
     return {
       type: 'UNRECOGNIZED',
-      message: 'أعمل بالمحرك الداخلي والفلاتر السبعة فقط (بدون ذكاء خارجي). جرب كتابة: «حلل الذهب 15 دقيقة» أو «حلل اليورو 5 دقائق».'
+      message: 'أعمل بالمحرك الداخلي والفلاتر الخمسة المرنة فقط (بدون ذكاء خارجي). جرب كتابة: «حلل الذهب 15 دقيقة» أو «لماذا 3800؟».'
     };
   }
 
   function formatChatSignalReply(signal, timestampDisplay) {
     const d = signal.instrument.decimals;
+    const total = signal.safetyFilters?.length || 5;
+    if (isBlockedSignal(signal)) {
+      const text = [
+        `📊 ${signal.instrument.arabicName || signal.instrument.symbol} (${signal.instrument.symbol}) • ${signal.timeframe.arabicLabel || signal.timeframe.shortLabel}`,
+        '⏸️ الفلاتر غير مكتملة (يلزم 3/5 على الأقل)',
+        `• الفلاتر الأساسية: ${signal.safetyPassedCount}/${total}`
+      ].join('\n');
+      return {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        isUser: false,
+        text,
+        timestampDisplay,
+        symbol: signal.instrument.symbol,
+        timeframeLabel: signal.timeframe.shortLabel,
+        direction: 'BLOCKED',
+        isBlocked: true,
+        isWeekendClosed: false,
+        isWarning: false,
+        isMediumRisk: false,
+        confidencePercent: 0,
+        entryPrice: null,
+        stopLoss: null,
+        takeProfit: null,
+        safetyPassedCount: signal.safetyPassedCount
+      };
+    }
+
+    const isWarning = signal.gatekeeperStatus === 'WARNING' || signal.safetyPassedCount === 4;
+    const isMediumRisk = signal.gatekeeperStatus === 'MEDIUM_RISK' || signal.safetyPassedCount === 3;
+    const statusBanner = isMediumRisk
+      ? '⚠️ مخاطرة متوسطة (Medium Risk) — نجح 3/5 فلاتر'
+      : isWarning
+      ? '⚠️ تنبيه: 4/5 فلاتر ناجحة — راقب الشرط المتبقي'
+      : '✅ جميع الفلاتر الخمسة مكتملة (5/5)';
     const actionLabel =
       signal.direction === 'BULLISH'
         ? 'شراء (BUY) 🟢'
@@ -752,12 +1008,13 @@ window.SamerScreensSecondary = (function () {
 
     const text = [
       `📊 تحليل ${signal.instrument.arabicName || signal.instrument.symbol} (${signal.instrument.symbol}) • فريم ${signal.timeframe.arabicLabel || signal.timeframe.shortLabel}`,
+      statusBanner,
       `• الإشارة: ${actionLabel}`,
       `• نسبة الثقة: ${signal.confidencePercent}%`,
       `• سعر الدخول: ${entryStr}`,
       `• وقف الخسارة (SL): ${slStr}`,
       `• الهدف (TP): ${tpStr}`,
-      `• الفلاتر السبعة: ${signal.safetyPassedCount}/7`,
+      `• الفلاتر الأساسية: ${signal.safetyPassedCount}/${total}`,
       '',
       `💡 السبب:\n${whyReason}`
     ].join('\n');
@@ -770,6 +1027,10 @@ window.SamerScreensSecondary = (function () {
       symbol: signal.instrument.symbol,
       timeframeLabel: signal.timeframe.shortLabel,
       direction: signal.direction,
+      isBlocked: false,
+      isWeekendClosed: false,
+      isWarning,
+      isMediumRisk,
       confidencePercent: signal.confidencePercent,
       entryPrice: entryStr,
       stopLoss: slStr,
@@ -790,15 +1051,14 @@ window.SamerScreensSecondary = (function () {
 
     const shell = el('div', 'chat-shell');
 
-    // 1. WhatsApp-style Holographic Chat Header
-    const headerCard = el('div', 'card glow');
+    // 1. Clean Dark Chat Header
+    const headerCard = el('div', 'card');
     const hdrRow = el('div', 'row-between');
     const titleCol = el('div');
-    const kicker = el('div', 'metric-label', 'INTERNAL 7-FILTER ENGINE • LIVE CHAT');
+    const kicker = el('div', 'metric-label', 'محرك الفلاتر الخمسة الداخلي • 24/7');
     kicker.style.color = 'var(--teal)';
-    kicker.style.fontFamily = 'var(--font-hud)';
     titleCol.appendChild(kicker);
-    titleCol.appendChild(el('div', 'section-title', '💬 المحادثة الذكية • محلل الفلاتر السبعة'));
+    titleCol.appendChild(el('div', 'section-title', '💬 المحادثة الذكية • محلل الفلاتر الخمسة'));
     titleCol.appendChild(el('div', 'muted', 'تحليل حقيقي فوري بالمنطق الداخلي (بدون ChatGPT) • يحفظ آخر 10 رسائل'));
 
     const clearBtn = el('button', 'btn-outline', '🗑️ مسح السجل');
@@ -811,26 +1071,40 @@ window.SamerScreensSecondary = (function () {
     const feed = el('div', 'chat-feed');
     chatMessages.forEach((msg) => {
       const dirCls =
-        msg.direction === 'BULLISH' ? 'bull' : msg.direction === 'BEARISH' ? 'bear' : msg.direction === 'NEUTRAL' ? 'wait' : '';
+        msg.isBlocked || msg.direction === 'BLOCKED'
+          ? 'bear'
+          : msg.direction === 'BULLISH'
+          ? 'bull'
+          : msg.direction === 'BEARISH'
+          ? 'bear'
+          : msg.direction === 'NEUTRAL'
+          ? 'wait'
+          : '';
       const row = el('div', `chat-row ${msg.isUser ? 'user' : `assistant ${dirCls}`}`);
       const bubble = el('div', 'chat-bubble');
 
-      if (!msg.isUser && msg.direction) {
+      if (!msg.isUser && (msg.direction || msg.isBlocked)) {
         const topRow = el('div', 'row-between');
-        const badgeCls = msg.direction === 'BULLISH' ? 'bull' : msg.direction === 'BEARISH' ? 'bear' : 'gold';
-        const act =
-          msg.direction === 'BULLISH'
-            ? `BUY • شراء ${msg.confidencePercent ?? 0}%`
-            : msg.direction === 'BEARISH'
-            ? `SELL • بيع ${msg.confidencePercent ?? 0}%`
-            : `WAIT • انتظار ${msg.confidencePercent ?? 0}%`;
-        topRow.appendChild(el('span', `badge ${badgeCls} num`, act));
+        if (msg.isBlocked || msg.direction === 'BLOCKED') {
+          topRow.appendChild(el('span', 'badge bear', '⏸️ محجوب بالفلاتر'));
+        } else {
+          const badgeCls = msg.direction === 'BULLISH' ? 'bull' : msg.direction === 'BEARISH' ? 'bear' : 'gold';
+          const act =
+            msg.direction === 'BULLISH'
+              ? `BUY • شراء ${msg.confidencePercent ?? 0}%`
+              : msg.direction === 'BEARISH'
+              ? `SELL • بيع ${msg.confidencePercent ?? 0}%`
+              : `WAIT • انتظار ${msg.confidencePercent ?? 0}%`;
+          topRow.appendChild(el('span', `badge ${badgeCls} num`, act));
+        }
         if (msg.safetyPassedCount !== undefined) {
-          topRow.appendChild(el('span', 'badge teal num', `فلاتر ${msg.safetyPassedCount}/7`));
+          topRow.appendChild(
+            el('span', `badge ${msg.isBlocked ? 'bear' : msg.isWarning || msg.isMediumRisk ? 'amber' : 'teal'} num`, `فلاتر ${msg.safetyPassedCount}/5`)
+          );
         }
         bubble.appendChild(topRow);
 
-        if (msg.entryPrice && msg.stopLoss && msg.takeProfit) {
+        if (!msg.isBlocked && msg.entryPrice && msg.stopLoss && msg.takeProfit) {
           const pills = el('div', 'chat-price-pills');
           [
             ['الدخول', msg.entryPrice, 'var(--teal)'],
@@ -868,7 +1142,7 @@ window.SamerScreensSecondary = (function () {
     if (chatAnalyzing) {
       const waitRow = el('div', 'chat-row assistant');
       const waitBubble = el('div', 'chat-bubble');
-      waitBubble.appendChild(el('div', 'chat-msg-text', '⏳ جاري قراءة الشموع وفحص الفلاتر السبعة...'));
+      waitBubble.appendChild(el('div', 'chat-msg-text', '⏳ جاري قراءة الشموع وفحص الفلاتر الخمسة...'));
       waitRow.appendChild(waitBubble);
       feed.appendChild(waitRow);
     }
@@ -884,7 +1158,7 @@ window.SamerScreensSecondary = (function () {
 
     // 3. Quick Prompts Row
     const quickRow = el('div', 'chips-scroll');
-    ['حلل الذهب 15 دقيقة', 'حلل اليورو 5 دقائق', 'حلل الباوند ساعة', 'حلل البيتكوين 4 ساعات', 'مساعدة'].forEach((prompt) => {
+    ['حلل الذهب 15 دقيقة', 'حلل اليورو 5 دقائق', 'لماذا 3800؟', 'دروس الخسائر', 'حلل البيتكوين 4 ساعات', 'مساعدة'].forEach((prompt) => {
       const chip = el('button', 'tf-chip', prompt);
       chip.type = 'button';
       chip.disabled = chatAnalyzing;

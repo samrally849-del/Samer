@@ -166,10 +166,34 @@ window.SamerScreensPrimary = (function () {
       ? actions.getPriceAccuracyCheck(signal)
       : { isBlocked: false, diffPercent: 0, appPrice: signal.currentPrice, brokerPrice: null, warningMessage: null };
     const isPriceBlocked = Boolean(priceAcc.isBlocked);
+    const passedCount = signal.safetyPassedCount ?? 0;
+    const isBlockedByGatekeepers = Boolean(
+      signal.isBlockedByGatekeepers ||
+      signal.gatekeeperStatus === 'BLOCKED' ||
+      passedCount <= 2
+    );
+    const isWarning = !isBlockedByGatekeepers && (signal.gatekeeperStatus === 'WARNING' || passedCount === 4);
+    const isMediumRisk = !isBlockedByGatekeepers && (signal.gatekeeperStatus === 'MEDIUM_RISK' || passedCount === 3);
 
-    // 3. Signal Hero Card with 360° Live Radar + Red Whale Blip (blocked if mismatch > 0.1%)
-    const dirClass = isPriceBlocked ? 'bearish' : signal.direction === 'BULLISH' ? 'bullish' : signal.direction === 'BEARISH' ? 'bearish' : 'amber';
-    const accentHex = isPriceBlocked ? '#FF596B' : signal.direction === 'BULLISH' ? '#22F5A8' : signal.direction === 'BEARISH' ? '#FF596B' : '#FFC145';
+    // 3. Signal Hero Card (blocked only if mismatch > 0.1% OR <= 2/5 filters pass)
+    const dirClass =
+      isPriceBlocked || isBlockedByGatekeepers
+        ? 'bearish'
+        : isWarning || isMediumRisk
+        ? 'amber'
+        : signal.direction === 'BULLISH'
+        ? 'bullish'
+        : signal.direction === 'BEARISH'
+        ? 'bearish'
+        : 'amber';
+    const accentHex =
+      isPriceBlocked || isBlockedByGatekeepers
+        ? '#FF596B'
+        : signal.direction === 'BULLISH'
+        ? '#22F5A8'
+        : signal.direction === 'BEARISH'
+        ? '#FF596B'
+        : '#FFC145';
     const heroCard = el('div', `card ${dirClass}`);
 
     const heroHeader = el('div', 'row-between');
@@ -200,7 +224,40 @@ window.SamerScreensPrimary = (function () {
       wh.style.marginTop = '4px';
       warnBox.append(wt, wd, wh);
       heroCard.appendChild(warnBox);
+    } else if (isBlockedByGatekeepers) {
+      const blockBox = el('div', 'card bearish');
+      blockBox.dataset.gatekeeperBlocked = 'true';
+      blockBox.style.margin = '12px 0';
+      blockBox.style.textAlign = 'center';
+      const bt = el('div', 'section-title', '⏸️ الفلاتر غير مكتملة');
+      bt.style.color = '#FF596B';
+      blockBox.appendChild(bt);
+      const bd = el(
+        'div',
+        'muted',
+        `تم حجب السهم والتحليل وإشعارات تيليجرام (${passedCount}/5 فلاتر ناجحة — يلزم 3/5 على الأقل).`
+      );
+      bd.style.marginTop = '6px';
+      blockBox.appendChild(bd);
+      const recheckBtn = el('button', 'btn-outline', '🔄 إعادة فحص الفلاتر الخمسة');
+      recheckBtn.style.marginTop = '10px';
+      recheckBtn.onclick = () => actions.generateSignal(true);
+      blockBox.appendChild(recheckBtn);
+      heroCard.appendChild(blockBox);
     } else {
+      if (isWarning || isMediumRisk) {
+        const medWarn = el('div', 'card amber');
+        medWarn.style.margin = '10px 0';
+        medWarn.style.textAlign = 'center';
+        const warnText = isWarning
+          ? '⚠️ تنبيه: 4/5 فلاتر ناجحة — راقب الشرط المتبقي'
+          : '⚠️ مخاطرة متوسطة (Medium Risk) — نجح 3/5 فلاتر';
+        const mwTitle = el('strong', '', warnText);
+        mwTitle.style.color = isWarning ? '#FACC15' : '#FFC145';
+        medWarn.appendChild(mwTitle);
+        heroCard.appendChild(medWarn);
+      }
+
       // Radial circle + 360 Radar Canvas
       const circleWrap = el('div', 'hero-circle-wrap');
       const radarCanvas = el('canvas');
@@ -271,9 +328,12 @@ window.SamerScreensPrimary = (function () {
     }
     container.appendChild(heroCard);
 
-    // 4. Execution Desk + MT5 Sync + Telegram Send
+    // 3B. Live 8 Gatekeepers Filter Board directly on Main Screen
+    container.appendChild(renderLiveEightGatekeepersBoard(signal));
+
+    // 4. Execution Desk + MT5 Sync + Telegram Send (levels/Telegram blocked if Gatekeepers fail)
     const execCard = el('div', 'card');
-    if (!isPriceBlocked) {
+    if (!isPriceBlocked && !isBlockedByGatekeepers) {
       execCard.appendChild(el('div', 'section-title', `🕒 نفذ الآن • لوت مقترح ${Number(recommendedLotSize).toFixed(2)}`));
       execCard.appendChild(el('div', 'muted', `Bid: ${formatP(signal.bidPrice, dec)} | Ask: ${formatP(signal.askPrice, dec)} | Spread: ${formatP(signal.spreadValue, dec)}`));
 
@@ -293,7 +353,11 @@ window.SamerScreensPrimary = (function () {
       });
       execCard.appendChild(levelsGrid);
     } else {
-      const bNotice = el('div', 'section-title', priceAcc.warningMessage || '⚠️ فرق السعر كبير! تحقق من المزامنة');
+      const bNotice = el(
+        'div',
+        'section-title',
+        isPriceBlocked ? (priceAcc.warningMessage || '⚠️ فرق السعر كبير! تحقق من المزامنة') : '⏸️ الفلاتر غير مكتملة (يلزم 3/5 على الأقل)'
+      );
       bNotice.style.color = '#FF596B';
       bNotice.style.marginBottom = '10px';
       execCard.appendChild(bNotice);
@@ -303,47 +367,52 @@ window.SamerScreensPrimary = (function () {
     const mt5Input = el('input', 'input-field num');
     mt5Input.dataset.mt5Input = 'true';
     mt5Input.style.flex = '1';
-    mt5Input.placeholder = `سعر MT5 (${formatP(signal.entryPrice, dec)})`;
+    mt5Input.placeholder = `سعر MT5 (${formatP(signal.currentPrice, dec)})`;
     mt5Input.value = mt5PriceInput;
     mt5Input.oninput = (e) => actions.setMt5PriceInput(e.target.value);
     const mt5Btn = el('button', isPriceBlocked ? 'btn-danger' : 'btn-primary', 'مزامنة السعر');
     mt5Btn.onclick = () => actions.syncMt5();
-    const tgBtn = el('button', 'btn-outline', '✈️ إرسال لتيليجرام');
-    tgBtn.onclick = () => actions.sendTelegram();
-    mt5Row.append(mt5Input, mt5Btn, tgBtn);
+    mt5Row.append(mt5Input, mt5Btn);
+    if (!isPriceBlocked && !isBlockedByGatekeepers) {
+      const tgBtn = el('button', 'btn-outline', '✈️ إرسال لتيليجرام');
+      tgBtn.onclick = () => actions.sendTelegram();
+      mt5Row.appendChild(tgBtn);
+    }
     execCard.appendChild(mt5Row);
     container.appendChild(execCard);
 
-    // 5. Compact Dual Gauges (ADX & Fear & Greed)
-    const gaugesGrid = el('div', 'grid-2');
-    const ind = signal.indicators;
+    // 5. Compact Dual Gauges & Deep Market Power Cards (hidden when Gatekeepers block)
+    if (!isPriceBlocked && !isBlockedByGatekeepers) {
+      const gaugesGrid = el('div', 'grid-2');
+      const ind = signal.indicators;
 
-    const adxCard = el('div', 'card');
-    adxCard.appendChild(el('div', 'row-between')).append(el('span', 'badge teal', 'ADX'), el('span', 'section-title', 'قوة الترند'));
-    const adxCanvas = el('canvas');
-    adxCanvas.style.width = '100%';
-    adxCanvas.style.height = '76px';
-    adxCard.appendChild(adxCanvas);
-    adxCard.appendChild(el('div', 'metric-value num', `${Math.round(ind.adx14)} — ${ind.adxLabelArabic}`)).style.textAlign = 'center';
+      const adxCard = el('div', 'card');
+      adxCard.appendChild(el('div', 'row-between')).append(el('span', 'badge teal', 'ADX'), el('span', 'section-title', 'قوة الترند'));
+      const adxCanvas = el('canvas');
+      adxCanvas.style.width = '100%';
+      adxCanvas.style.height = '76px';
+      adxCard.appendChild(adxCanvas);
+      adxCard.appendChild(el('div', 'metric-value num', `${Math.round(ind.adx14)} — ${ind.adxLabelArabic}`)).style.textAlign = 'center';
 
-    const fgCard = el('div', 'card');
-    fgCard.appendChild(el('div', 'row-between')).append(el('span', 'badge gold', 'F&G'), el('span', 'section-title', 'الخوف والطمع'));
-    const fgCanvas = el('canvas');
-    fgCanvas.style.width = '100%';
-    fgCanvas.style.height = '76px';
-    fgCard.appendChild(fgCanvas);
-    fgCard.appendChild(el('div', 'metric-value num', `${ind.fearGreedScore} — ${ind.fearGreedLabelArabic}`)).style.textAlign = 'center';
+      const fgCard = el('div', 'card');
+      fgCard.appendChild(el('div', 'row-between')).append(el('span', 'badge gold', 'F&G'), el('span', 'section-title', 'الخوف والطمع'));
+      const fgCanvas = el('canvas');
+      fgCanvas.style.width = '100%';
+      fgCanvas.style.height = '76px';
+      fgCard.appendChild(fgCanvas);
+      fgCard.appendChild(el('div', 'metric-value num', `${ind.fearGreedScore} — ${ind.fearGreedLabelArabic}`)).style.textAlign = 'center';
 
-    gaugesGrid.append(adxCard, fgCard);
-    container.appendChild(gaugesGrid);
+      gaugesGrid.append(adxCard, fgCard);
+      container.appendChild(gaugesGrid);
 
-    const adxCol = ind.adx14 >= 35 ? '#22F5A8' : ind.adx14 >= 22 ? '#1FF2CC' : '#FFC145';
-    const fgCol = ind.fearGreedScore >= 65 ? '#22F5A8' : ind.fearGreedScore >= 42 ? '#FFC145' : '#FF596B';
-    window.SamerCharts.drawSemiGauge(adxCanvas, ind.adx14, adxCol);
-    window.SamerCharts.drawSemiGauge(fgCanvas, ind.fearGreedScore, fgCol);
+      const adxCol = ind.adx14 >= 35 ? '#22F5A8' : ind.adx14 >= 22 ? '#1FF2CC' : '#FFC145';
+      const fgCol = ind.fearGreedScore >= 65 ? '#22F5A8' : ind.fearGreedScore >= 42 ? '#FFC145' : '#FF596B';
+      window.SamerCharts.drawSemiGauge(adxCanvas, ind.adx14, adxCol);
+      window.SamerCharts.drawSemiGauge(fgCanvas, ind.fearGreedScore, fgCol);
 
-    // 5B. Deep Market Power Features (Pulse Meter, Multi-Dimensional Prediction, Kinetic Memory)
-    renderDeepMarketPowerCards(container, state);
+      // 5B. Deep Market Power Features (Pulse Meter, Multi-Dimensional Prediction, Kinetic Memory)
+      renderDeepMarketPowerCards(container, state);
+    }
 
     // 6. Quick Preview Candlestick Chart
     if (candles && candles.length > 0) {
@@ -727,11 +796,55 @@ window.SamerScreensPrimary = (function () {
     }
   }
 
+  function renderLiveEightGatekeepersBoard(signal) {
+    const passed = signal?.safetyPassedCount ?? 0;
+    const total = signal?.safetyFilters?.length || 5;
+    const isBlocked = Boolean(signal?.isBlockedByGatekeepers || signal?.gatekeeperStatus === 'BLOCKED' || passed <= 2);
+    const isWarning = !isBlocked && (signal?.gatekeeperStatus === 'WARNING' || passed === 4);
+    const isMediumRisk = !isBlocked && (signal?.gatekeeperStatus === 'MEDIUM_RISK' || passed === 3);
+
+    const card = el('div', `card ${isBlocked ? 'bearish' : isWarning || isMediumRisk ? 'amber' : 'glow'}`);
+    card.dataset.liveFilterBoard = 'true';
+    const hdr = el('div', 'row-between');
+    hdr.appendChild(el('div', 'section-title', '🛡️ لوحة الفلاتر الحية • 5 فلاتر أساسية (24/7)'));
+    const statusLabel = isBlocked
+      ? `${passed}/${total} محجوب`
+      : isWarning
+      ? `${passed}/${total} تنبيه`
+      : isMediumRisk
+      ? `${passed}/${total} مخاطرة متوسطة`
+      : `${passed}/${total} نظيف`;
+    hdr.appendChild(el('span', `badge ${isBlocked ? 'bear' : isWarning || isMediumRisk ? 'amber' : 'bull'} num`, statusLabel));
+    card.appendChild(hdr);
+    card.appendChild(
+      el(
+        'p',
+        'muted',
+        '5/5 = إشارة نظيفة • 4/5 = تنبيه • 3/5 = مخاطرة متوسطة (Medium Risk) • 2/5 أو أقل = حجب • مفتوح في العطلة 24/7.'
+      )
+    );
+
+    if (signal?.safetyFilters?.length) {
+      signal.safetyFilters.forEach((f) => {
+        const row = el('div', 'filter-row');
+        const left = el('div');
+        left.appendChild(el('strong', '', `${f.id}. ${f.nameArabic}`));
+        const right = el('span', `badge ${f.passed ? 'bull' : 'bear'}`, `${f.passed ? '✅' : '❌'} ${f.detailArabic}`);
+        row.append(left, right);
+        card.appendChild(row);
+      });
+    } else {
+      card.appendChild(el('div', 'muted', 'جاري فحص الفلاتر الأساسية الخمسة...'));
+    }
+    return card;
+  }
+
   return {
     renderSignalEngine,
     renderLiveChart,
     renderCurrencyStrength,
     renderNewsImpact,
-    renderDeepMarketPowerCards
+    renderDeepMarketPowerCards,
+    renderLiveEightGatekeepersBoard
   };
 })();

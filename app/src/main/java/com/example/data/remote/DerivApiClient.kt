@@ -331,4 +331,454 @@ open class DerivApiClient(
             Timeframe.MN1 -> 86400 to 20
         }
     }
+
+    open suspend fun fetchCandlesByDerivSymbol(
+        derivSymbol: String,
+        displaySymbol: String,
+        timeframe: Timeframe,
+        appId: String,
+        apiToken: String
+    ): Result<MarketCandlesPayload> {
+        val tempInstrument = TradingInstrument(
+            symbol = displaySymbol,
+            arabicName = displaySymbol,
+            category = com.example.model.InstrumentCategory.INDICES,
+            decimals = if (derivSymbol.startsWith("frxEUR") || derivSymbol.startsWith("frxGBP")) 5 else 2,
+            yahooSymbol = displaySymbol,
+            derivSymbol = derivSymbol,
+            typicalSpread = 0.2,
+            pipSize = 0.01,
+            contractSize = 1.0
+        )
+        return fetchCandles(tempInstrument, timeframe, appId, apiToken)
+    }
+
+    open suspend fun authorizeAccount(
+        appId: String,
+        apiToken: String
+    ): Result<DerivAccountInfo> = withContext(Dispatchers.IO) {
+        val cleanAppId = appId.trim().ifEmpty { "1089" }
+        val cleanToken = apiToken.trim()
+        if (cleanToken.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("يرجى إدخال Deriv API Token أولاً."))
+        }
+        try {
+            withTimeout(15_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val url = "wss://ws.derivws.com/websockets/v3?app_id=$cleanAppId"
+                    val request = Request.Builder().url(url).build()
+                    var wsRef: WebSocket? = null
+                    var settled = false
+
+                    fun finish(res: Result<DerivAccountInfo>) {
+                        if (!settled && cont.isActive) {
+                            settled = true
+                            wsRef?.close(1000, "done")
+                            cont.resume(res)
+                        }
+                    }
+
+                    val listener = object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(JSONObject().put("authorize", cleanToken).toString())
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            runCatching {
+                                val json = JSONObject(text)
+                                val err = json.optJSONObject("error")
+                                if (err != null) {
+                                    finish(Result.failure(IllegalStateException("Deriv: ${err.optString("message")}")))
+                                    return
+                                }
+                                if (json.optString("msg_type") == "authorize") {
+                                    val auth = json.optJSONObject("authorize") ?: JSONObject()
+                                    finish(
+                                        Result.success(
+                                            DerivAccountInfo(
+                                                loginId = auth.optString("loginid"),
+                                                isVirtual = auth.optInt("is_virtual", 1) == 1,
+                                                currency = auth.optString("currency", "USD").ifBlank { "USD" },
+                                                balance = auth.optDouble("balance", 0.0),
+                                                email = auth.optString("email")
+                                            )
+                                        )
+                                    )
+                                }
+                            }.onFailure {
+                                finish(Result.failure(IllegalStateException("تعذر قراءة بيانات الحساب من Deriv.")))
+                            }
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            finish(Result.failure(IllegalStateException("تعذر الاتصال بخادم Deriv WebSocket.")))
+                        }
+                    }
+
+                    wsRef = okHttpClient.newWebSocket(request, listener)
+                    cont.invokeOnCancellation { wsRef?.cancel() }
+                }
+            }
+        } catch (_: Exception) {
+            Result.failure(IllegalStateException("انتهت مهلة التحقق من حساب Deriv."))
+        }
+    }
+
+    open suspend fun placeBinaryOptionTrade(
+        appId: String,
+        apiToken: String,
+        expectedDemoMode: Boolean,
+        derivSymbol: String,
+        contractType: String,
+        stakeUsd: Double,
+        durationMinutes: Int
+    ): Result<DerivOpenedContract> = withContext(Dispatchers.IO) {
+        val cleanAppId = appId.trim().ifEmpty { "1089" }
+        val cleanToken = apiToken.trim()
+        if (cleanToken.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("يرجى إدخال Deriv API Token في الإعدادات لتنفيذ الصفقات."))
+        }
+        val normalizedType = if (contractType.equals("PUT", ignoreCase = true)) "PUT" else "CALL"
+        val cleanStake = String.format(Locale.US, "%.2f", stakeUsd.coerceAtLeast(0.35)).toDouble()
+
+        try {
+            withTimeout(22_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val url = "wss://ws.derivws.com/websockets/v3?app_id=$cleanAppId"
+                    val request = Request.Builder().url(url).build()
+                    var wsRef: WebSocket? = null
+                    var settled = false
+                    var accountLoginId = ""
+                    var accountIsVirtual = true
+                    var accountCurrency = "USD"
+                    var proposalPayout = cleanStake * 1.9
+                    var proposalSpot = 0.0
+
+                    fun finish(res: Result<DerivOpenedContract>) {
+                        if (!settled && cont.isActive) {
+                            settled = true
+                            wsRef?.close(1000, "done")
+                            cont.resume(res)
+                        }
+                    }
+
+                    val listener = object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(JSONObject().put("authorize", cleanToken).toString())
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            try {
+                                val json = JSONObject(text)
+                                val err = json.optJSONObject("error")
+                                if (err != null) {
+                                    finish(Result.failure(IllegalStateException("Deriv: ${err.optString("message")}")))
+                                    return
+                                }
+                                when (json.optString("msg_type")) {
+                                    "authorize" -> {
+                                        val auth = json.optJSONObject("authorize") ?: JSONObject()
+                                        accountLoginId = auth.optString("loginid")
+                                        accountIsVirtual = auth.optInt("is_virtual", 1) == 1
+                                        accountCurrency = auth.optString("currency", "USD").ifBlank { "USD" }
+
+                                        if (expectedDemoMode && !accountIsVirtual) {
+                                            finish(Result.failure(IllegalStateException("تنبيه أمان: التوكن لحساب حقيقي ($accountLoginId) بينما البوت على وضع Demo.")))
+                                            return
+                                        }
+                                        if (!expectedDemoMode && accountIsVirtual) {
+                                            finish(Result.failure(IllegalStateException("تنبيه أمان: التوكن لحساب تجريبي ($accountLoginId) بينما البوت على وضع Live.")))
+                                            return
+                                        }
+
+                                        val proposalReq = JSONObject()
+                                            .put("proposal", 1)
+                                            .put("amount", cleanStake)
+                                            .put("basis", "stake")
+                                            .put("contract_type", normalizedType)
+                                            .put("currency", accountCurrency)
+                                            .put("duration", durationMinutes)
+                                            .put("duration_unit", "m")
+                                            .put("symbol", derivSymbol)
+                                        webSocket.send(proposalReq.toString())
+                                    }
+
+                                    "proposal" -> {
+                                        val proposal = json.optJSONObject("proposal")
+                                        if (proposal == null) {
+                                            finish(Result.failure(IllegalStateException("لم يرجع Deriv تسعيرة العقد.")))
+                                            return
+                                        }
+                                        val proposalId = proposal.optString("id")
+                                        val askPrice = proposal.optDouble("ask_price", cleanStake)
+                                        proposalPayout = proposal.optDouble("payout", cleanStake * 1.9)
+                                        proposalSpot = proposal.optDouble("spot", 0.0)
+                                        val buyReq = JSONObject()
+                                            .put("buy", proposalId)
+                                            .put("price", askPrice)
+                                        webSocket.send(buyReq.toString())
+                                    }
+
+                                    "buy" -> {
+                                        val buy = json.optJSONObject("buy")
+                                        if (buy == null) {
+                                            finish(Result.failure(IllegalStateException("فشل تنفيذ أمر الشراء على Deriv.")))
+                                            return
+                                        }
+                                        finish(
+                                            Result.success(
+                                                DerivOpenedContract(
+                                                    contractId = buy.optLong("contract_id", 0L).toString(),
+                                                    buyPrice = buy.optDouble("buy_price", cleanStake),
+                                                    payout = buy.optDouble("payout", proposalPayout),
+                                                    entrySpot = proposalSpot,
+                                                    currency = accountCurrency,
+                                                    loginId = accountLoginId,
+                                                    isVirtual = accountIsVirtual,
+                                                    longcode = buy.optString("longcode")
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                finish(Result.failure(IllegalStateException("خطأ في معالجة صفقة Deriv: ${e.localizedMessage}")))
+                            }
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            finish(Result.failure(IllegalStateException("انقطع الاتصال بـ Deriv WebSocket أثناء تنفيذ الصفقة.")))
+                        }
+                    }
+
+                    wsRef = okHttpClient.newWebSocket(request, listener)
+                    cont.invokeOnCancellation { wsRef?.cancel() }
+                }
+            }
+        } catch (_: Exception) {
+            Result.failure(IllegalStateException("انتهت مهلة فتح الصفقة على Deriv."))
+        }
+    }
+
+    open suspend fun fetchOpenContractStatus(
+        appId: String,
+        apiToken: String,
+        contractId: String
+    ): Result<DerivContractOutcome> = withContext(Dispatchers.IO) {
+        val cleanAppId = appId.trim().ifEmpty { "1089" }
+        val cleanToken = apiToken.trim()
+        val numericId = contractId.toLongOrNull()
+        if (cleanToken.isEmpty() || numericId == null || numericId <= 0L) {
+            return@withContext Result.failure(IllegalArgumentException("بيانات العقد غير صالحة."))
+        }
+
+        try {
+            withTimeout(15_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val url = "wss://ws.derivws.com/websockets/v3?app_id=$cleanAppId"
+                    val request = Request.Builder().url(url).build()
+                    var wsRef: WebSocket? = null
+                    var settled = false
+
+                    fun finish(res: Result<DerivContractOutcome>) {
+                        if (!settled && cont.isActive) {
+                            settled = true
+                            wsRef?.close(1000, "done")
+                            cont.resume(res)
+                        }
+                    }
+
+                    val listener = object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(JSONObject().put("authorize", cleanToken).toString())
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            runCatching {
+                                val json = JSONObject(text)
+                                val err = json.optJSONObject("error")
+                                if (err != null) {
+                                    finish(Result.failure(IllegalStateException("Deriv: ${err.optString("message")}")))
+                                    return
+                                }
+                                when (json.optString("msg_type")) {
+                                    "authorize" -> {
+                                        val req = JSONObject()
+                                            .put("proposal_open_contract", 1)
+                                            .put("contract_id", numericId)
+                                        webSocket.send(req.toString())
+                                    }
+                                    "proposal_open_contract" -> {
+                                        val poc = json.optJSONObject("proposal_open_contract")
+                                        if (poc == null) {
+                                            finish(Result.failure(IllegalStateException("لا توجد تفاصيل للعقد.")))
+                                            return
+                                        }
+                                        val isSold = poc.optInt("is_sold", 0) == 1
+                                        val isValidToSell = poc.optInt("is_valid_to_sell", 1) == 1
+                                        val buyPrice = poc.optDouble("buy_price", 0.0)
+                                        val sellPrice = poc.optDouble("sell_price", 0.0)
+                                        val profit = poc.optDouble("profit", if (isSold) sellPrice - buyPrice else 0.0)
+                                        val entrySpot = poc.optDouble("entry_tick", 0.0)
+                                        val currentSpot = poc.optDouble("current_spot", entrySpot)
+                                        val exitSpot = poc.optDouble("exit_tick", currentSpot)
+                                        val status = poc.optString("status", "open")
+                                        finish(
+                                            Result.success(
+                                                DerivContractOutcome(
+                                                    contractId = contractId,
+                                                    isSold = isSold,
+                                                    status = status,
+                                                    profit = profit,
+                                                    buyPrice = buyPrice,
+                                                    sellPrice = sellPrice,
+                                                    entrySpot = entrySpot,
+                                                    exitSpot = exitSpot,
+                                                    currentSpot = currentSpot,
+                                                    isValidToSell = isValidToSell
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
+                            }.onFailure {
+                                finish(Result.failure(IllegalStateException("تعذر قراءة نتيجة العقد من Deriv.")))
+                            }
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            finish(Result.failure(IllegalStateException("فشل فحص حالة العقد من Deriv.")))
+                        }
+                    }
+
+                    wsRef = okHttpClient.newWebSocket(request, listener)
+                    cont.invokeOnCancellation { wsRef?.cancel() }
+                }
+            }
+        } catch (_: Exception) {
+            Result.failure(IllegalStateException("انتهت مهلة متابعة العقد."))
+        }
+    }
+
+    open suspend fun sellContract(
+        appId: String,
+        apiToken: String,
+        contractId: String
+    ): Result<DerivSoldContract> = withContext(Dispatchers.IO) {
+        val cleanAppId = appId.trim().ifEmpty { "1089" }
+        val cleanToken = apiToken.trim()
+        val numericId = contractId.toLongOrNull()
+        if (cleanToken.isEmpty() || numericId == null || numericId <= 0L) {
+            return@withContext Result.failure(IllegalArgumentException("بيانات العقد غير صالحة للبيع المبكر."))
+        }
+
+        try {
+            withTimeout(15_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val url = "wss://ws.derivws.com/websockets/v3?app_id=$cleanAppId"
+                    val request = Request.Builder().url(url).build()
+                    var wsRef: WebSocket? = null
+                    var settled = false
+
+                    fun finish(res: Result<DerivSoldContract>) {
+                        if (!settled && cont.isActive) {
+                            settled = true
+                            wsRef?.close(1000, "done")
+                            cont.resume(res)
+                        }
+                    }
+
+                    val listener = object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send(JSONObject().put("authorize", cleanToken).toString())
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            runCatching {
+                                val json = JSONObject(text)
+                                val err = json.optJSONObject("error")
+                                if (err != null) {
+                                    finish(Result.failure(IllegalStateException("Deriv: ${err.optString("message")}")))
+                                    return
+                                }
+                                when (json.optString("msg_type")) {
+                                    "authorize" -> {
+                                        val req = JSONObject()
+                                            .put("sell", numericId)
+                                            .put("price", 0)
+                                        webSocket.send(req.toString())
+                                    }
+                                    "sell" -> {
+                                        val sell = json.optJSONObject("sell")
+                                        if (sell == null) {
+                                            finish(Result.failure(IllegalStateException("لم يرجع Deriv تأكيد الإغلاق المبكر.")))
+                                            return
+                                        }
+                                        finish(
+                                            Result.success(
+                                                DerivSoldContract(
+                                                    contractId = contractId,
+                                                    soldFor = sell.optDouble("sold_for", 0.0),
+                                                    transactionId = sell.optLong("transaction_id", 0L).toString()
+                                                )
+                                            )
+                                        )
+                                    }
+                                }
+                            }.onFailure {
+                                finish(Result.failure(IllegalStateException("تعذر تنفيذ الإغلاق المبكر للعقد.")))
+                            }
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            finish(Result.failure(IllegalStateException("فشل الاتصال بـ Deriv أثناء الإغلاق المبكر.")))
+                        }
+                    }
+
+                    wsRef = okHttpClient.newWebSocket(request, listener)
+                    cont.invokeOnCancellation { wsRef?.cancel() }
+                }
+            }
+        } catch (_: Exception) {
+            Result.failure(IllegalStateException("انتهت مهلة الإغلاق المبكر للعقد."))
+        }
+    }
 }
+
+data class DerivAccountInfo(
+    val loginId: String,
+    val isVirtual: Boolean,
+    val currency: String,
+    val balance: Double,
+    val email: String
+)
+
+data class DerivOpenedContract(
+    val contractId: String,
+    val buyPrice: Double,
+    val payout: Double,
+    val entrySpot: Double,
+    val currency: String,
+    val loginId: String,
+    val isVirtual: Boolean,
+    val longcode: String
+)
+
+data class DerivContractOutcome(
+    val contractId: String,
+    val isSold: Boolean,
+    val status: String,
+    val profit: Double,
+    val buyPrice: Double,
+    val sellPrice: Double,
+    val entrySpot: Double,
+    val exitSpot: Double,
+    val currentSpot: Double = exitSpot,
+    val isValidToSell: Boolean = true
+)
+
+data class DerivSoldContract(
+    val contractId: String,
+    val soldFor: Double,
+    val transactionId: String
+)

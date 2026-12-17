@@ -106,8 +106,8 @@ class BotSignalBackendServiceTest {
         assertEquals(SignalDirection.BULLISH, analysis.signal.direction)
         assertTrue(analysis.signal.confidencePercent >= 85)
         assertEquals(SignalQuality.HIGH_PROBABILITY, analysis.signal.quality)
-        assertEquals(7, analysis.signal.safetyFilters.size)
-        assertTrue(analysis.signal.safetyFilters.first { it.id == 3 }.passed) // R:R >= 1:1.5
+        assertEquals(8, analysis.signal.safetyFilters.size)
+        assertTrue(analysis.signal.safetyFilters.first { it.id == 5 }.passed) // R:R >= 1:1.5
         assertTrue(analysis.signal.indicators.adx14 >= 0.0)
     }
 
@@ -141,6 +141,6 @@ class BotSignalBackendServiceTest {
 
         assertEquals(SignalDirection.NEUTRAL, punishedResult.signal.direction)
         assertEquals(SignalQuality.WAIT_RANGE, punishedResult.signal.quality)
-        assertEquals(7, punishedResult.signal.safetyFilters.size)
+        assertEquals(8, punishedResult.signal.safetyFilters.size)
     }
 }

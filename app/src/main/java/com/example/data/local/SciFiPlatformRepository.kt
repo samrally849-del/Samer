@@ -3,11 +3,18 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.BeastApologyRecord
+import com.example.domain.BeastSovereignEngine
+import com.example.domain.EvolutionState
+import com.example.domain.SubconsciousMemoryEntry
+import com.example.domain.SubconsciousMemoryType
+import com.example.domain.TradingLesson
 import com.example.model.InternalChatMessage
 import com.example.model.KineticPatternRecord
 import com.example.model.MonitoredOpenTrade
@@ -36,7 +43,14 @@ data class SciFiPersistedState(
     val hasVaultPin: Boolean = false,
     val winCount: Int = 0,
     val lossCount: Int = 0,
-    val timeLockState: TimeLockState = TimeLockState()
+    val timeLockState: TimeLockState = TimeLockState(),
+    val autonomousModeEnabled: Boolean = false,
+    val autonomousHaltedUntilMillis: Long = 0L,
+    val autonomousDailyLossNotifiedDay: String = "",
+    val tradingLessons: List<TradingLesson> = emptyList(),
+    val subconsciousMemories: List<SubconsciousMemoryEntry> = emptyList(),
+    val apologies: List<BeastApologyRecord> = emptyList(),
+    val evolutionState: EvolutionState = EvolutionState()
 )
 
 class SciFiPlatformRepository(private val context: Context) {
@@ -52,9 +66,17 @@ class SciFiPlatformRepository(private val context: Context) {
         val LOSS_COUNT = intPreferencesKey("loss_count")
         val CONSECUTIVE_LOSSES = intPreferencesKey("consecutive_losses")
         val LOCKED_UNTIL_MILLIS = longPreferencesKey("locked_until_millis")
+        val AUTONOMOUS_MODE_ENABLED = booleanPreferencesKey("autonomous_mode_enabled")
+        val AUTONOMOUS_HALTED_UNTIL_MILLIS = longPreferencesKey("autonomous_halted_until_millis")
+        val AUTONOMOUS_DAILY_LOSS_NOTIFIED_DAY = stringPreferencesKey("autonomous_daily_loss_notified_day")
+        val TRADING_LESSONS_JSON = stringPreferencesKey("trading_lessons_json")
+        val SUBCONSCIOUS_MEMORY_JSON = stringPreferencesKey("subconscious_memory_json")
+        val APOLOGIES_JSON = stringPreferencesKey("apologies_json")
+        val EVOLUTION_STATE_JSON = stringPreferencesKey("evolution_state_json")
     }
 
     val stateFlow: Flow<SciFiPersistedState> = context.sciFiPlatformDataStore.data.map { prefs ->
+        val now = System.currentTimeMillis()
         SciFiPersistedState(
             prophecies = decodeProphecies(prefs[Keys.PROPHECIES_JSON]),
             monitoredTrades = decodeMonitoredTrades(prefs[Keys.MONITORED_TRADES_JSON]),
@@ -67,12 +89,22 @@ class SciFiPlatformRepository(private val context: Context) {
             timeLockState = TimeLockState(
                 consecutiveLosses = prefs[Keys.CONSECUTIVE_LOSSES] ?: 0,
                 lockedUntilMillis = prefs[Keys.LOCKED_UNTIL_MILLIS] ?: 0L
-            )
+            ),
+            autonomousModeEnabled = prefs[Keys.AUTONOMOUS_MODE_ENABLED] ?: false,
+            autonomousHaltedUntilMillis = prefs[Keys.AUTONOMOUS_HALTED_UNTIL_MILLIS] ?: 0L,
+            autonomousDailyLossNotifiedDay = prefs[Keys.AUTONOMOUS_DAILY_LOSS_NOTIFIED_DAY].orEmpty(),
+            tradingLessons = decodeTradingLessons(prefs[Keys.TRADING_LESSONS_JSON]),
+            subconsciousMemories = BeastSovereignEngine.pruneOlderThan30Days(
+                decodeSubconsciousMemories(prefs[Keys.SUBCONSCIOUS_MEMORY_JSON]),
+                nowMillis = now
+            ),
+            apologies = decodeApologies(prefs[Keys.APOLOGIES_JSON]),
+            evolutionState = decodeEvolutionState(prefs[Keys.EVOLUTION_STATE_JSON])
         )
     }
 
     suspend fun saveProphecies(list: List<ProphecyEntry>) {
-        val capped = list.take(20)
+        val capped = list.take(100)
         context.sciFiPlatformDataStore.edit { prefs ->
             prefs[Keys.PROPHECIES_JSON] = encodeProphecies(capped)
         }
@@ -152,7 +184,86 @@ class SciFiPlatformRepository(private val context: Context) {
                 prefs[Keys.LOCKED_UNTIL_MILLIS] = 0L
                 prefs[Keys.CONSECUTIVE_LOSSES] = 0
             }
+            val autonomousHalt = prefs[Keys.AUTONOMOUS_HALTED_UNTIL_MILLIS] ?: 0L
+            if (autonomousHalt in 1L..nowMillis) {
+                prefs[Keys.AUTONOMOUS_HALTED_UNTIL_MILLIS] = 0L
+            }
         }
+    }
+
+    suspend fun setAutonomousModeEnabled(enabled: Boolean) {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            prefs[Keys.AUTONOMOUS_MODE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun saveAutonomousHalt(haltedUntilMillis: Long, notifiedDayKey: String) {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            prefs[Keys.AUTONOMOUS_HALTED_UNTIL_MILLIS] = haltedUntilMillis
+            if (notifiedDayKey.isNotBlank()) {
+                prefs[Keys.AUTONOMOUS_DAILY_LOSS_NOTIFIED_DAY] = notifiedDayKey
+            }
+        }
+    }
+
+    suspend fun clearAutonomousHalt() {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            prefs[Keys.AUTONOMOUS_HALTED_UNTIL_MILLIS] = 0L
+        }
+    }
+
+    suspend fun prependTradingLesson(lesson: TradingLesson) {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            val current = decodeTradingLessons(prefs[Keys.TRADING_LESSONS_JSON])
+            val updated = (listOf(lesson) + current.filterNot { it.id == lesson.id }).take(25)
+            prefs[Keys.TRADING_LESSONS_JSON] = encodeTradingLessons(updated)
+        }
+    }
+
+    suspend fun clearTradingLessons() {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            prefs[Keys.TRADING_LESSONS_JSON] = "[]"
+        }
+    }
+
+    suspend fun appendSubconsciousMemory(
+        entry: SubconsciousMemoryEntry,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            val current = decodeSubconsciousMemories(prefs[Keys.SUBCONSCIOUS_MEMORY_JSON])
+            val updated = BeastSovereignEngine.appendSubconsciousMemory(current, entry, nowMillis)
+            prefs[Keys.SUBCONSCIOUS_MEMORY_JSON] = encodeSubconsciousMemories(updated)
+        }
+    }
+
+    suspend fun prependApology(record: BeastApologyRecord) {
+        context.sciFiPlatformDataStore.edit { prefs ->
+            val current = decodeApologies(prefs[Keys.APOLOGIES_JSON])
+            val updated = (listOf(record) + current.filterNot { it.id == record.id }).take(30)
+            prefs[Keys.APOLOGIES_JSON] = encodeApologies(updated)
+        }
+    }
+
+    suspend fun evolveFromCompletedTrade(
+        isWin: Boolean,
+        timeframeLabel: String,
+        adxAtEntry: Double? = null,
+        confidenceAtEntry: Int? = null
+    ): EvolutionState {
+        var nextState = EvolutionState()
+        context.sciFiPlatformDataStore.edit { prefs ->
+            val current = decodeEvolutionState(prefs[Keys.EVOLUTION_STATE_JSON])
+            nextState = BeastSovereignEngine.evolveStrategyAfterTrade(
+                current = current,
+                isWin = isWin,
+                timeframeLabel = timeframeLabel,
+                adxAtEntry = adxAtEntry,
+                confidenceAtEntry = confidenceAtEntry
+            )
+            prefs[Keys.EVOLUTION_STATE_JSON] = encodeEvolutionState(nextState)
+        }
+        return nextState
     }
 
     private fun hashPin(pin: String): String {
@@ -403,12 +514,182 @@ class SciFiPlatformRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    private fun encodeTradingLessons(list: List<TradingLesson>): String {
+        val arr = JSONArray()
+        list.take(25).forEach { l ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", l.id)
+                    put("symbol", l.symbol)
+                    put("contractType", l.contractType)
+                    put("pnlUsd", l.pnlUsd)
+                    put("category", l.category)
+                    put("lessonArabic", l.lessonArabic)
+                    put("lessonEnglish", l.lessonEnglish)
+                    put("timestampLabel", l.timestampLabel)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeTradingLessons(raw: String?): List<TradingLesson> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        TradingLesson(
+                            id = obj.optLong("id"),
+                            symbol = obj.optString("symbol"),
+                            contractType = obj.optString("contractType"),
+                            pnlUsd = obj.optDouble("pnlUsd", 0.0),
+                            category = obj.optString("category"),
+                            lessonArabic = obj.optString("lessonArabic"),
+                            lessonEnglish = obj.optString("lessonEnglish"),
+                            timestampLabel = obj.optString("timestampLabel")
+                        )
+                    )
+                }
+            }.take(25)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeSubconsciousMemories(list: List<SubconsciousMemoryEntry>): String {
+        val arr = JSONArray()
+        list.forEach { m ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", m.id)
+                    put("type", m.type.name)
+                    if (m.symbol != null) put("symbol", m.symbol)
+                    put("title", m.title)
+                    put("content", m.content)
+                    put("timestampMillis", m.timestampMillis)
+                    put("timestampDisplay", m.timestampDisplay)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeSubconsciousMemories(raw: String?): List<SubconsciousMemoryEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        SubconsciousMemoryEntry(
+                            id = obj.optLong("id"),
+                            type = enumValueOr(obj.optString("type"), SubconsciousMemoryType.CONVERSATION),
+                            symbol = obj.optString("symbol", "").ifBlank { null },
+                            title = obj.optString("title"),
+                            content = obj.optString("content"),
+                            timestampMillis = obj.optLong("timestampMillis"),
+                            timestampDisplay = obj.optString("timestampDisplay")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeApologies(list: List<BeastApologyRecord>): String {
+        val arr = JSONArray()
+        list.take(30).forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("symbol", a.symbol)
+                    put("reasonCategory", a.reasonCategory)
+                    put("apologyArabic", a.apologyArabic)
+                    put("apologyEnglish", a.apologyEnglish)
+                    put("lessonArabic", a.lessonArabic)
+                    put("timestampDisplay", a.timestampDisplay)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeApologies(raw: String?): List<BeastApologyRecord> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        BeastApologyRecord(
+                            id = obj.optLong("id"),
+                            symbol = obj.optString("symbol"),
+                            reasonCategory = obj.optString("reasonCategory"),
+                            apologyArabic = obj.optString("apologyArabic"),
+                            apologyEnglish = obj.optString("apologyEnglish"),
+                            lessonArabic = obj.optString("lessonArabic"),
+                            timestampDisplay = obj.optString("timestampDisplay")
+                        )
+                    )
+                }
+            }.take(30)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeEvolutionState(state: EvolutionState): String {
+        return JSONObject().apply {
+            put("totalEvaluatedTrades", state.totalEvaluatedTrades)
+            put("wins", state.wins)
+            put("losses", state.losses)
+            put("winRatePercent", state.winRatePercent)
+            put("minConfidenceThreshold", state.minConfidenceThreshold)
+            put("minAdxThreshold", state.minAdxThreshold)
+            put("preferredTimeframeLabel", state.preferredTimeframeLabel)
+            put("riskMultiplier", state.riskMultiplier)
+            put("fiveMinWins", state.fiveMinWins)
+            put("fiveMinTotal", state.fiveMinTotal)
+            put("fifteenMinWins", state.fifteenMinWins)
+            put("fifteenMinTotal", state.fifteenMinTotal)
+            put("generationLevel", state.generationLevel)
+            put("lastAdjustmentArabic", state.lastAdjustmentArabic)
+        }.toString()
+    }
+
+    private fun decodeEvolutionState(raw: String?): EvolutionState {
+        if (raw.isNullOrBlank()) return EvolutionState()
+        return runCatching {
+            val obj = JSONObject(raw)
+            EvolutionState(
+                totalEvaluatedTrades = obj.optInt("totalEvaluatedTrades", 0),
+                wins = obj.optInt("wins", 0),
+                losses = obj.optInt("losses", 0),
+                winRatePercent = obj.optInt("winRatePercent", 0),
+                minConfidenceThreshold = obj.optInt("minConfidenceThreshold", 72),
+                minAdxThreshold = obj.optDouble("minAdxThreshold", 16.0),
+                preferredTimeframeLabel = obj.optString("preferredTimeframeLabel", "15m"),
+                riskMultiplier = obj.optDouble("riskMultiplier", 1.0),
+                fiveMinWins = obj.optInt("fiveMinWins", 0),
+                fiveMinTotal = obj.optInt("fiveMinTotal", 0),
+                fifteenMinWins = obj.optInt("fifteenMinWins", 0),
+                fifteenMinTotal = obj.optInt("fifteenMinTotal", 0),
+                generationLevel = obj.optInt("generationLevel", 1),
+                lastAdjustmentArabic = obj.optString(
+                    "lastAdjustmentArabic",
+                    "الاستراتيجية في نقطة التوازن الابتدائية (ثقة ≥ 72% • ADX ≥ 16.0)."
+                )
+            )
+        }.getOrDefault(EvolutionState())
+    }
+
     private inline fun <reified T : Enum<T>> enumValueOr(name: String, fallback: T): T {
         return runCatching { enumValueOf<T>(name) }.getOrDefault(fallback)
     }
 
     companion object {
         const val TWENTY_FOUR_HOURS_MS = 24L * 60L * 60L * 1000L
-        const val MAX_CHAT_HISTORY = 10
+        const val MAX_CHAT_HISTORY = 200
     }
 }

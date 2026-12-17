@@ -185,4 +185,259 @@ function openDerivSocketSession(urlString, onOpenSendFn, onMessageFn, timeoutMs 
   });
 }
 
-module.exports = { openDerivSocketSession };
+function authorizeDerivAccount(appId, apiToken) {
+  const cleanAppId = String(appId || '1089').trim() || '1089';
+  const cleanToken = String(apiToken || '').trim();
+  if (!cleanToken) {
+    return Promise.reject(new Error('يرجى إدخال Deriv API Token أولاً.'));
+  }
+  const url = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(cleanAppId)}`;
+  return openDerivSocketSession(
+    url,
+    (send) => send({ authorize: cleanToken }),
+    (raw, _send, done, fail) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.error) return fail(new Error(`Deriv: ${msg.error.message}`));
+        if (msg.msg_type === 'authorize') {
+          const auth = msg.authorize || {};
+          return done({
+            loginId: auth.loginid || '',
+            isVirtual: Number(auth.is_virtual ?? 1) === 1,
+            currency: auth.currency || 'USD',
+            balance: Number(auth.balance || 0),
+            email: auth.email || ''
+          });
+        }
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+}
+
+function fetchDerivCandlesRaw({ derivSymbol, granularitySec, count = 200, appId = '1089', apiToken = '' }) {
+  const cleanAppId = String(appId || '1089').trim() || '1089';
+  const cleanToken = String(apiToken || '').trim();
+  const url = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(cleanAppId)}`;
+  const reqCandles = {
+    ticks_history: derivSymbol,
+    style: 'candles',
+    granularity: granularitySec,
+    end: 'latest',
+    count,
+    adjust_start_time: 1
+  };
+  return openDerivSocketSession(
+    url,
+    (send) => {
+      if (cleanToken) send({ authorize: cleanToken });
+      else send(reqCandles);
+    },
+    (raw, send, done, fail) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.error) return fail(new Error(`Deriv: ${msg.error.message}`));
+        if (msg.msg_type === 'authorize') {
+          send(reqCandles);
+        } else if (msg.msg_type === 'candles') {
+          const arr = Array.isArray(msg.candles) ? msg.candles : [];
+          const candles = arr
+            .map((c) => ({
+              datetime: new Date(Number(c.epoch) * 1000).toISOString().slice(11, 16),
+              open: Number(c.open),
+              high: Number(c.high),
+              low: Number(c.low),
+              close: Number(c.close),
+              volume: 0
+            }))
+            .filter((c) => Number.isFinite(c.open) && Number.isFinite(c.close));
+          if (candles.length < 30) {
+            return fail(new Error(`عدد شموع Deriv غير كافٍ (${candles.length}).`));
+          }
+          return done(candles);
+        }
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+}
+
+function placeDerivBinaryTrade({
+  appId,
+  apiToken,
+  expectedDemoMode = true,
+  derivSymbol,
+  contractType,
+  stakeUsd,
+  durationMinutes
+}) {
+  const cleanAppId = String(appId || '1089').trim() || '1089';
+  const cleanToken = String(apiToken || '').trim();
+  if (!cleanToken) {
+    return Promise.reject(new Error('يرجى إدخال Deriv API Token لتنفيذ الصفقات تلقائياً.'));
+  }
+  const normalizedType = String(contractType).toUpperCase() === 'PUT' ? 'PUT' : 'CALL';
+  const cleanStake = Math.round(Math.max(0.35, Number(stakeUsd) || 1.0) * 100) / 100;
+  const url = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(cleanAppId)}`;
+
+  let authInfo = { loginId: '', isVirtual: true, currency: 'USD' };
+  let proposalMeta = { payout: cleanStake * 1.9, spot: 0 };
+
+  return openDerivSocketSession(
+    url,
+    (send) => send({ authorize: cleanToken }),
+    (raw, send, done, fail) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.error) return fail(new Error(`Deriv: ${msg.error.message}`));
+
+        if (msg.msg_type === 'authorize') {
+          const auth = msg.authorize || {};
+          authInfo = {
+            loginId: auth.loginid || '',
+            isVirtual: Number(auth.is_virtual ?? 1) === 1,
+            currency: auth.currency || 'USD'
+          };
+          if (expectedDemoMode && !authInfo.isVirtual) {
+            return fail(
+              new Error(`تنبيه أمان: التوكن لحساب حقيقي (${authInfo.loginId}) بينما الوضع المحدد Demo.`)
+            );
+          }
+          if (!expectedDemoMode && authInfo.isVirtual) {
+            return fail(
+              new Error(`تنبيه أمان: التوكن لحساب تجريبي (${authInfo.loginId}) بينما الوضع المحدد Live.`)
+            );
+          }
+          send({
+            proposal: 1,
+            amount: cleanStake,
+            basis: 'stake',
+            contract_type: normalizedType,
+            currency: authInfo.currency,
+            duration: Number(durationMinutes || 5),
+            duration_unit: 'm',
+            symbol: derivSymbol
+          });
+        } else if (msg.msg_type === 'proposal') {
+          const p = msg.proposal;
+          if (!p) return fail(new Error('لم يرجع Deriv تسعيرة العقد.'));
+          proposalMeta = {
+            payout: Number(p.payout || cleanStake * 1.9),
+            spot: Number(p.spot || 0)
+          };
+          send({
+            buy: p.id,
+            price: Number(p.ask_price || cleanStake)
+          });
+        } else if (msg.msg_type === 'buy') {
+          const b = msg.buy;
+          if (!b) return fail(new Error('فشل تنفيذ الصفقة على Deriv.'));
+          return done({
+            contractId: String(b.contract_id || ''),
+            buyPrice: Number(b.buy_price || cleanStake),
+            payout: Number(b.payout || proposalMeta.payout),
+            entrySpot: proposalMeta.spot,
+            currency: authInfo.currency,
+            loginId: authInfo.loginId,
+            isVirtual: authInfo.isVirtual,
+            longcode: b.longcode || ''
+          });
+        }
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+}
+
+function fetchDerivOpenContract({ appId, apiToken, contractId }) {
+  const cleanAppId = String(appId || '1089').trim() || '1089';
+  const cleanToken = String(apiToken || '').trim();
+  const numericId = Number(contractId);
+  if (!cleanToken || !Number.isFinite(numericId) || numericId <= 0) {
+    return Promise.reject(new Error('معرف العقد غير صالح.'));
+  }
+  const url = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(cleanAppId)}`;
+  return openDerivSocketSession(
+    url,
+    (send) => send({ authorize: cleanToken }),
+    (raw, send, done, fail) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.error) return fail(new Error(`Deriv: ${msg.error.message}`));
+        if (msg.msg_type === 'authorize') {
+          send({ proposal_open_contract: 1, contract_id: numericId });
+        } else if (msg.msg_type === 'proposal_open_contract') {
+          const poc = msg.proposal_open_contract;
+          if (!poc) return fail(new Error('لا توجد بيانات للعقد.'));
+          const isSold = Number(poc.is_sold || 0) === 1;
+          const isValidToSell = Number(poc.is_valid_to_sell ?? 1) === 1;
+          const buyPrice = Number(poc.buy_price || 0);
+          const sellPrice = Number(poc.sell_price || 0);
+          const profit =
+            poc.profit !== undefined ? Number(poc.profit) : isSold ? sellPrice - buyPrice : 0;
+          const entrySpot = Number(poc.entry_tick || 0);
+          const currentSpot = Number(poc.current_spot || entrySpot || 0);
+          return done({
+            contractId: String(contractId),
+            isSold,
+            isValidToSell,
+            status: poc.status || 'open',
+            profit,
+            buyPrice,
+            sellPrice,
+            entrySpot,
+            currentSpot,
+            exitSpot: Number(poc.exit_tick || poc.current_spot || 0)
+          });
+        }
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+}
+
+function sellDerivContract({ appId, apiToken, contractId }) {
+  const cleanAppId = String(appId || '1089').trim() || '1089';
+  const cleanToken = String(apiToken || '').trim();
+  const numericId = Number(contractId);
+  if (!cleanToken || !Number.isFinite(numericId) || numericId <= 0) {
+    return Promise.reject(new Error('بيانات العقد غير صالحة للبيع المبكر.'));
+  }
+  const url = `wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(cleanAppId)}`;
+  return openDerivSocketSession(
+    url,
+    (send) => send({ authorize: cleanToken }),
+    (raw, send, done, fail) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.error) return fail(new Error(`Deriv: ${msg.error.message}`));
+        if (msg.msg_type === 'authorize') {
+          send({ sell: numericId, price: 0 });
+        } else if (msg.msg_type === 'sell') {
+          const sell = msg.sell;
+          if (!sell) return fail(new Error('لم يرجع Deriv تأكيد الإغلاق المبكر.'));
+          return done({
+            contractId: String(contractId),
+            soldFor: Number(sell.sold_for || 0),
+            transactionId: String(sell.transaction_id || '')
+          });
+        }
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+}
+
+module.exports = {
+  openDerivSocketSession,
+  authorizeDerivAccount,
+  fetchDerivCandlesRaw,
+  placeDerivBinaryTrade,
+  fetchDerivOpenContract,
+  sellDerivContract
+};

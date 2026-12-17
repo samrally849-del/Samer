@@ -229,7 +229,7 @@ class SciFiAnalyticsEngine {
     }
 
     /**
-     * 7. The News Hunter: Scans economic events or custom headlines for high-danger macro keywords.
+     * 7. The Informant (المخبر السري / News Hunter): Scans economic events or custom headlines for high-danger macro keywords.
      */
     fun scanNewsForDanger(
         events: List<EconomicNewsEvent>,
@@ -246,9 +246,10 @@ class SciFiAnalyticsEngine {
                     hasDanger = true,
                     matchedKeyword = hit.uppercase(Locale.US),
                     headline = customHeadlineInput.trim(),
-                    source = "فحص صياد الأخبار المباشر",
-                    severityArabic = "إنذار أحمر حرج 🔴",
-                    voiceWarningArabic = "بيست يحذرك: هناك خبر خطير الآن، لا تتداول!"
+                    source = "المخبر السري (The Informant)",
+                    severityArabic = "إنذار المخبر السري حرج 🔴",
+                    voiceWarningArabic = "بيست يحذرك: هناك خبر خطير الآن، لا تتداول!",
+                    informantVoiceWarningArabic = INFORMANT_DANGER_VOICE_ARABIC
                 )
             }
         }
@@ -266,18 +267,20 @@ class SciFiAnalyticsEngine {
                 hasDanger = true,
                 matchedKeyword = kw.uppercase(Locale.US),
                 headline = "${matchingEvent.currency}: ${matchingEvent.title} (${matchingEvent.timeLabel})",
-                source = "مفكرة الأسواق العالمية",
-                severityArabic = "خطر تقلبات حاد 🔴",
-                voiceWarningArabic = "بيست يحذرك: هناك خبر خطير الآن، لا تتداول!"
+                source = "المخبر السري • مفكرة الأسواق العالمية",
+                severityArabic = "إنذار المخبر السري 🔴",
+                voiceWarningArabic = "بيست يحذرك: هناك خبر خطير الآن، لا تتداول!",
+                informantVoiceWarningArabic = INFORMANT_DANGER_VOICE_ARABIC
             )
         } else {
             NewsHunterAlert(
                 hasDanger = false,
                 matchedKeyword = null,
-                headline = "لم يتم رصد كلمات خطرة (Fed / War / Crash) في النافذة الحالية.",
-                source = "رادار الأخبار العالمي",
+                headline = "المخبر السري لم يرصد كلمات خطرة (Fed / War / Crash) في النافذة الحالية.",
+                source = "رادار المخبر السري العالمي",
                 severityArabic = "الوضع الإخباري مستقر 🟢",
-                voiceWarningArabic = ""
+                voiceWarningArabic = "",
+                informantVoiceWarningArabic = ""
             )
         }
     }
@@ -327,39 +330,51 @@ class SciFiAnalyticsEngine {
     }
 
     /**
-     * 9. The Digital Twin: Evaluates emotional vs disciplined trading profile from actual history.
+     * 9. The Digital Twin: Evaluates emotional vs disciplined trading profile from actual history
+     * plus live vocal stress telemetry. Triggers "أنت متوتر، دعنا نتوقف" when stress is elevated.
      */
     fun buildDigitalTwinProfile(
         winCount: Int,
         lossCount: Int,
         consecutiveLosses: Int,
-        riskPercent: Double
+        riskPercent: Double,
+        vocalStressScore: Int = 0,
+        isVocalStressDetected: Boolean = false
     ): DigitalTwinProfile {
         val total = winCount + lossCount
+        val cleanVocalScore = vocalStressScore.coerceIn(0, 100)
         val riskScore = (
             (consecutiveLosses * 28) +
                 (if (riskPercent > 2.5) 22 else 0) +
-                (if (total >= 4 && lossCount > winCount) 20 else 0)
-            ).coerceIn(8, 98)
+                (if (total >= 4 && lossCount > winCount) 20 else 0) +
+                (cleanVocalScore * 0.45).roundToInt()
+            ).coerceIn(8, 99)
+
+        val stressedNow = isVocalStressDetected || cleanVocalScore >= 65 || consecutiveLosses >= 2 || riskScore >= 65
 
         val state = when {
-            consecutiveLosses >= 2 || riskScore >= 65 -> TwinEmotionalState.EMOTIONAL
-            consecutiveLosses == 1 || riskPercent > 2.0 || riskScore >= 38 -> TwinEmotionalState.CAUTIOUS
+            stressedNow -> TwinEmotionalState.EMOTIONAL
+            consecutiveLosses == 1 || riskPercent > 2.0 || riskScore >= 38 || cleanVocalScore >= 42 ->
+                TwinEmotionalState.CAUTIOUS
             else -> TwinEmotionalState.DISCIPLINED
         }
 
-        val warning = when (state) {
-            TwinEmotionalState.EMOTIONAL ->
-                "توأمك الرقمي يحذرك: لاحظت خسائر متتالية ($consecutiveLosses) — خطر التداول الانتقامي مرتفع! خفف الحجم أو توقف الآن."
-            TwinEmotionalState.CAUTIOUS ->
+        val stopIntervention = if (stressedNow) DIGITAL_TWIN_STRESS_STOP_ARABIC else ""
+
+        val warning = when {
+            isVocalStressDetected || cleanVocalScore >= 65 ->
+                "$DIGITAL_TWIN_STRESS_STOP_ARABIC — رصد التوأم الرقمي توتراً في نبرة الصوت/السلوك (درجة $cleanVocalScore%)."
+            state == TwinEmotionalState.EMOTIONAL ->
+                "$DIGITAL_TWIN_STRESS_STOP_ARABIC — لاحظت خسائر متتالية ($consecutiveLosses) وارتفاعاً في الانفعال العاطفي."
+            state == TwinEmotionalState.CAUTIOUS ->
                 "توأمك الرقمي يراقبك: التزم بنسبة مخاطرة ثابتة (${String.format(Locale.US, "%.1f", riskPercent)}%) ولا تطارد الشموع السريعة."
-            TwinEmotionalState.DISCIPLINED ->
-                "توأمك الرقمي مطمئن: أسلوبك الحالي متزن وتنضبط لقواعد الفلاتر السبعة بشكل ممتاز."
+            else ->
+                "توأمك الرقمي مطمئن: أسلوبك الحالي متزن وتنضبط لقواعد الفلاتر الخمسة بشكل ممتاز."
         }
 
         val tip = when (state) {
-            TwinEmotionalState.EMOTIONAL -> "القاعدة الذهبية: صفقتان خاسرتان = توقف فوري ومراجعة الشارت."
-            TwinEmotionalState.CAUTIOUS -> "ركز فقط على صفقات بثقة 80%+ وتوافق 5/7 فلاتر على الأقل."
+            TwinEmotionalState.EMOTIONAL -> "توقف 15 دقيقة، تنفّس بعمق، ولا تفتح أي صفقة قبل هدوء التوأم الرقمي."
+            TwinEmotionalState.CAUTIOUS -> "ركز فقط على صفقات بثقة 80%+ وتوافق 4/5 فلاتر على الأقل."
             TwinEmotionalState.DISCIPLINED -> "استمر بتوثيق أفضل صفقاتك في خزانة الأسرار لتعزيز الثبات."
         }
 
@@ -370,33 +385,58 @@ class SciFiAnalyticsEngine {
             lossCount = lossCount,
             consecutiveLosses = consecutiveLosses,
             warningArabic = warning,
-            coachingTipArabic = tip
+            coachingTipArabic = tip,
+            vocalStressScore = cleanVocalScore,
+            isStressInterventionActive = stressedNow,
+            stressStopMessageArabic = stopIntervention
         )
     }
 
     /**
-     * 10. The Oracle: Computes probabilistic bullish vs bearish future price targets.
+     * 10. The Oracle: Computes 3 future scenario probabilities (Strong Bullish, Strong Bearish, Choppy)
+     * summing to 100% for the institutional scenario heatmap.
      */
     fun buildOracleScenario(signal: SignalResult): OracleScenario {
         val rawConf = signal.confidencePercent.coerceIn(50, 95)
-        val upProb = when (signal.direction) {
-            SignalDirection.BULLISH -> rawConf.coerceIn(55, 88)
-            SignalDirection.BEARISH -> (100 - rawConf).coerceIn(12, 45)
-            SignalDirection.NEUTRAL -> 50
+        val adx = signal.indicators.adx14
+        val choppyProb = when {
+            signal.direction == SignalDirection.NEUTRAL -> 34
+            adx < 16.0 -> 28
+            adx < 22.0 -> 18
+            rawConf >= 84 -> 10
+            else -> 14
+        }.coerceIn(8, 40)
+
+        val directionalPool = 100 - choppyProb
+        val bullShare = when (signal.direction) {
+            SignalDirection.BULLISH -> (rawConf / 100.0).coerceIn(0.62, 0.88)
+            SignalDirection.BEARISH -> (1.0 - rawConf / 100.0).coerceIn(0.12, 0.38)
+            SignalDirection.NEUTRAL -> 0.50
         }
-        val downProb = 100 - upProb
+        val upProb = (directionalPool * bullShare).toInt().coerceIn(8, directionalPool - 8)
+        val downProb = directionalPool - upProb
+
         val moveSpan = max(signal.indicators.atr14 * 2.2, abs(signal.takeProfit - signal.entryPrice))
+        val choppyHalfWidth = max(signal.indicators.atr14 * 0.65, moveSpan * 0.28)
         val upTarget = if (signal.direction == SignalDirection.BULLISH) signal.takeProfit else signal.currentPrice + moveSpan
         val downTarget = if (signal.direction == SignalDirection.BEARISH) signal.takeProfit else signal.currentPrice - moveSpan
+        val choppyLow = signal.currentPrice - choppyHalfWidth
+        val choppyHigh = signal.currentPrice + choppyHalfWidth
         val dec = signal.instrument.decimals
 
-        val summary = "البصيرة تتوقع: فرصة $upProb% لصعود ${signal.instrument.symbol} نحو ${formatPrice(upTarget, dec)}، مقابل $downProb% لاحتمال هبوط نحو ${formatPrice(downTarget, dec)}."
+        val summary = "البصيرة تتوقع لـ ${signal.instrument.symbol}: " +
+            "صعود قوي $upProb% (UP) نحو ${formatPrice(upTarget, dec)} • " +
+            "هبوط قوي $downProb% (DOWN) نحو ${formatPrice(downTarget, dec)} • " +
+            "تذبذب عرضي $choppyProb% (CHOPPY) بين ${formatPrice(choppyLow, dec)} و ${formatPrice(choppyHigh, dec)}."
 
         return OracleScenario(
             upProbabilityPercent = upProb,
             upTargetPrice = upTarget,
             downProbabilityPercent = downProb,
             downTargetPrice = downTarget,
+            choppyProbabilityPercent = choppyProb,
+            choppyLowPrice = choppyLow,
+            choppyHighPrice = choppyHigh,
             currentPrice = signal.currentPrice,
             decimals = dec,
             symbol = signal.instrument.symbol,
@@ -462,6 +502,18 @@ class SciFiAnalyticsEngine {
                 whaleDetected = false
             )
         }
+        if (signal.isBlockedByGatekeepers) {
+            val total = signal.safetyFilters.size.coerceAtLeast(5)
+            return RoyalDecreeState(
+                isActive = false,
+                headlineArabic = "⏸️ الفلاتر غير مكتملة (${signal.safetyPassedCount}/$total)",
+                subDetailArabic = "${signal.instrument.symbol} • نجح ${signal.safetyPassedCount}/$total فلاتر فقط — تم إيقاف الإشارة",
+                symbol = signal.instrument.symbol,
+                confidencePercent = 0,
+                isBullish = true,
+                whaleDetected = false
+            )
+        }
         val isGolden = signal.direction != SignalDirection.NEUTRAL && signal.confidencePercent >= 85
         val whale = signal.indicators.whaleDetected
         val active = whale || isGolden
@@ -522,7 +574,7 @@ class SciFiAnalyticsEngine {
             )
             consecutiveLosses == 2 -> ThroneWisdom(
                 titleArabic = "حكمة اليوم من بيست",
-                adviceArabic = "خسارتان متتاليتان ترفعان خطر التداول الانتقامي — خفف المخاطرة لنصف المعتاد ولا تدخل إلا بتوافق 6/7 فلاتر.",
+                adviceArabic = "خسارتان متتاليتان ترفعان خطر التداول الانتقامي — خفف المخاطرة لنصف المعتاد ولا تدخل إلا بتوافق 4/5 فلاتر.",
                 focusTagArabic = "كسر موجة التسرع"
             )
             consecutiveLosses == 1 -> ThroneWisdom(
@@ -537,7 +589,7 @@ class SciFiAnalyticsEngine {
             )
             winCount >= 3 && winCount > lossCount -> ThroneWisdom(
                 titleArabic = "حكمة اليوم من بيست",
-                adviceArabic = "أداؤك قوي بـ $winCount صفقات رابحة مقابل $lossCount خاسرة — احذر من الثقة المفرطة وحافظ على لوت ثابت وصرامة الفلاتر السبعة.",
+                adviceArabic = "أداؤك قوي بـ $winCount صفقات رابحة مقابل $lossCount خاسرة — احذر من الثقة المفرطة وحافظ على لوت ثابت وانضباط الفلاتر الخمسة.",
                 focusTagArabic = "ثبات المنتصرين"
             )
             prophecyAcc in 0..49 && resolvedProphecies.size >= 3 -> ThroneWisdom(
@@ -545,14 +597,17 @@ class SciFiAnalyticsEngine {
                 adviceArabic = "دقة النبوءات الأخيرة $prophecyAcc% — ركز فقط على جلسات لندن ونيويورك وتجنب التداول وقت الأخبار الحرجة.",
                 focusTagArabic = "انتقاء التوقيت"
             )
-            latestSignal != null && latestSignal.safetyPassedCount < 5 -> ThroneWisdom(
-                titleArabic = "حكمة اليوم من بيست",
-                adviceArabic = "السوق على ${latestSignal.instrument.symbol} يمرر ${latestSignal.safetyPassedCount}/7 فلاتر فقط — الصبر هو سلاح القناص حتى تكتمل الشروط.",
-                focusTagArabic = "صبر القناص"
-            )
+            latestSignal != null && latestSignal.isBlockedByGatekeepers -> {
+                val total = latestSignal.safetyFilters.size.coerceAtLeast(5)
+                ThroneWisdom(
+                    titleArabic = "حكمة اليوم من بيست",
+                    adviceArabic = "السوق على ${latestSignal.instrument.symbol} يمرر ${latestSignal.safetyPassedCount}/$total فلاتر فقط — ⏸️ التداول محجوب حتى تكتمل الفلاتر.",
+                    focusTagArabic = "صبر القناص"
+                )
+            }
             else -> ThroneWisdom(
                 titleArabic = "حكمة اليوم من بيست",
-                adviceArabic = "عرشك متوازن اليوم: راقب افتتاح لندن ونيويورك، التزم بلوت مدروس، ولا تضغط دخول إلا بعد مرور الفلاتر السبعة.",
+                adviceArabic = "عرشك متوازن اليوم: راقب توافق EMA 50 (15m) مع ADX ≥ 15، والتزم بلوت مدروس.",
                 focusTagArabic = "القيادة المتزنة"
             )
         }

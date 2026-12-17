@@ -647,6 +647,7 @@ fun MarketHeatmapScreen(
     BackHandler(onBack = onBack)
     val tiles by sciFiViewModel.heatmapTiles.collectAsStateWithLifecycle()
     val isLoading by sciFiViewModel.isHeatmapLoading.collectAsStateWithLifecycle()
+    val isWeekendClosed by sciFiViewModel.isScannerWeekendClosed.collectAsStateWithLifecycle()
 
     Column(
         modifier = modifier
@@ -654,8 +655,8 @@ fun MarketHeatmapScreen(
             .testTag("market_heatmap_screen")
     ) {
         SciFiSubScreenTopBar(
-            title = "خريطة حرارة السوق (Heatmap)",
-            subtitle = "أخضر = شراء قوي • أحمر = بيع قوي • اضغط على أي زوج للتحليل",
+            title = "ماسح السوق وخريطة الحرارة (5 فلاتر)",
+            subtitle = "تظهر الأزواج المجتازة لـ 3/5 فلاتر على الأقل • أخضر = شراء • أحمر = بيع",
             onBack = onBack,
             trailingAction = {
                 IconButton(
@@ -672,6 +673,40 @@ fun MarketHeatmapScreen(
         if (isLoading && tiles.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = EmeraldTeal)
+            }
+        } else if (tiles.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = CardDark,
+                    border = BorderStroke(1.4.dp, NeutralAmber),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scanner_blocked_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "⏸️ الفلاتر غير مكتملة",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "لا توجد أزواج مجتازة لـ 3 من أصل 5 فلاتر حالياً. اضغط تحديث لإعادة المسح.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(
@@ -696,7 +731,7 @@ fun MarketHeatmapScreen(
                     }
                     Surface(
                         modifier = Modifier
-                            .heightIn(min = 128.dp)
+                            .heightIn(min = 136.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .clickable { onSelectPairForSignal(tile.symbol) }
                             .testTag("heatmap_tile_${tile.symbol}"),
@@ -729,16 +764,28 @@ fun MarketHeatmapScreen(
                                 style = NumericTextStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.ExtraBold),
                                 color = TextPrimary
                             )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = ObsidianBg.copy(alpha = 0.65f)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ObsidianBg.copy(alpha = 0.65f)
+                                ) {
+                                    Text(
+                                        text = "${tile.signalLabelArabic} (${tile.strengthScore})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = borderColor,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
                                 Text(
-                                    text = "${tile.signalLabelArabic} (${tile.strengthScore})",
+                                    text = when {
+                                        tile.gatekeeperPassedCount >= 5 -> "✅ ${tile.gatekeeperPassedCount}/5 فلاتر"
+                                        tile.gatekeeperPassedCount == 4 -> "⚠️ تنبيه (${tile.gatekeeperPassedCount}/5)"
+                                        else -> "⚠️ مخاطرة متوسطة (${tile.gatekeeperPassedCount}/5)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = borderColor,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    color = if (tile.gatekeeperPassedCount >= 5) BullishGreen else NeutralAmber,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
@@ -765,7 +812,7 @@ fun OracleScreen(
     ) {
         SciFiSubScreenTopBar(
             title = "البصيرة (The Oracle)",
-            subtitle = "توقع المسارين الصاعد والهابط بناءً على احتمالية BEAST الحية",
+            subtitle = "خريطة حرارة الاحتمالات للسيناريوهات الثلاثة (صعود • هبوط • تذبذب)",
             onBack = onBack
         )
 
@@ -786,7 +833,7 @@ fun OracleScreen(
                         border = BorderStroke(1.dp, BorderSubtle)
                     ) {
                         Text(
-                            text = "قم بتوليد إشارة في محرك الإشارات أو مركز القيادة أولاً لعرض مسارات البصيرة.",
+                            text = "قم بتوليد إشارة في محرك الإشارات أو مركز القيادة أولاً لعرض خريطة احتمالات البصيرة.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             modifier = Modifier.padding(18.dp)
@@ -802,25 +849,179 @@ fun OracleScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "مسارات الاحتمال المستقبلية — ${active.symbol}",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "خريطة حرارة السيناريوهات — ${active.symbol}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = NeonViolet.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, NeonViolet)
+                                ) {
+                                    Text(
+                                        text = "${active.upProbabilityPercent}% UP • ${active.downProbabilityPercent}% DOWN • ${active.choppyProbabilityPercent}% CHOPPY",
+                                        style = NumericTextStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                        color = NeonViolet,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            // 3-Scenario Probability Distribution Heatmap Bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(ObsidianBg)
+                                    .testTag("oracle_heatmap_bar")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(active.upProbabilityPercent.coerceAtLeast(5).toFloat())
+                                        .fillMaxSize()
+                                        .background(BullishGreen.copy(alpha = 0.85f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${active.upProbabilityPercent}%",
+                                        style = NumericTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Black),
+                                        color = ObsidianBg
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(active.choppyProbabilityPercent.coerceAtLeast(5).toFloat())
+                                        .fillMaxSize()
+                                        .background(NeutralAmber.copy(alpha = 0.85f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${active.choppyProbabilityPercent}%",
+                                        style = NumericTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Black),
+                                        color = ObsidianBg
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(active.downProbabilityPercent.coerceAtLeast(5).toFloat())
+                                        .fillMaxSize()
+                                        .background(BearishRed.copy(alpha = 0.85f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${active.downProbabilityPercent}%",
+                                        style = NumericTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Black),
+                                        color = Color.White
+                                    )
+                                }
+                            }
+
+                            // 3-Scenario Thermal Heatmap Matrix (Bullish / Choppy / Bearish x Short/Mid/Breakout)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(ObsidianBg)
+                                    .padding(10.dp)
+                                    .testTag("oracle_heatmap_matrix"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val rows = listOf(
+                                    Triple("صعود قوي (UP)", active.upProbabilityPercent, BullishGreen),
+                                    Triple("تذبذب عرضي (CHOPPY)", active.choppyProbabilityPercent, NeutralAmber),
+                                    Triple("هبوط قوي (DOWN)", active.downProbabilityPercent, BearishRed)
+                                )
+                                val factors = listOf(0.85f, 1.0f, 1.12f)
+                                val horizonNames = listOf("قريب", "متوسط", "اختراق")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Spacer(modifier = Modifier.weight(1.3f))
+                                    horizonNames.forEach { hName ->
+                                        Text(
+                                            text = hName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                rows.forEach { (label, basePct, accent) ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1.3f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        factors.forEach { mult ->
+                                            val cellPct = (basePct * mult).toInt().coerceIn(4, 96)
+                                            val heatAlpha = (0.16f + (cellPct / 100f) * 0.68f).coerceIn(0.16f, 0.84f)
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = accent.copy(alpha = heatAlpha),
+                                                border = BorderStroke(0.8.dp, accent.copy(alpha = 0.6f))
+                                            ) {
+                                                Text(
+                                                    text = "$cellPct%",
+                                                    style = NumericTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.ExtraBold),
+                                                    color = if (heatAlpha > 0.55f) ObsidianBg else TextPrimary,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.padding(vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3-Branch Trajectory Canvas (Strong Bullish + Choppy Band + Strong Bearish)
                             Canvas(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(220.dp)
+                                    .height(210.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(ObsidianBg)
                                     .padding(14.dp)
                             ) {
                                 val midY = size.height * 0.5f
-                                val splitX = size.width * 0.34f
+                                val splitX = size.width * 0.30f
                                 val upY = size.height * 0.14f
                                 val downY = size.height * 0.86f
                                 val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+
+                                // Choppy sideways corridor band
+                                val bandHalf = size.height * 0.11f
+                                drawRect(
+                                    color = NeutralAmber.copy(alpha = 0.14f),
+                                    topLeft = Offset(splitX, midY - bandHalf),
+                                    size = androidx.compose.ui.geometry.Size(size.width - splitX, bandHalf * 2f)
+                                )
+                                drawLine(
+                                    color = NeutralAmber.copy(alpha = 0.85f),
+                                    start = Offset(splitX, midY),
+                                    end = Offset(size.width, midY),
+                                    strokeWidth = 2.dp.toPx(),
+                                    pathEffect = dash
+                                )
 
                                 // Past baseline up to now
                                 drawLine(
@@ -878,9 +1079,10 @@ fun OracleScreen(
                                 )
                             }
 
+                            // 3 Future Scenario Cards
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
                                     modifier = Modifier.weight(1f),
@@ -888,17 +1090,49 @@ fun OracleScreen(
                                     color = BullishContainer,
                                     border = BorderStroke(1.1.dp, BullishGreen)
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
                                         Text(
-                                            text = "مسار الصعود: ${active.upProbabilityPercent}%",
-                                            style = MaterialTheme.typography.titleSmall,
+                                            text = "صعود قوي UP",
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = BullishGreen,
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                         Text(
-                                            text = "الهدف: ${formatPrice(active.upTargetPrice, active.decimals)}",
-                                            style = NumericTextStyle.copy(fontSize = 13.sp),
+                                            text = "${active.upProbabilityPercent}%",
+                                            style = NumericTextStyle.copy(fontSize = 19.sp, fontWeight = FontWeight.Black),
+                                            color = BullishGreen
+                                        )
+                                        Text(
+                                            text = formatPrice(active.upTargetPrice, active.decimals),
+                                            style = NumericTextStyle.copy(fontSize = 11.5.sp),
                                             color = TextPrimary
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = NeutralContainer,
+                                    border = BorderStroke(1.1.dp, NeutralAmber)
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "تذبذب CHOPPY",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = NeutralAmber,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = "${active.choppyProbabilityPercent}%",
+                                            style = NumericTextStyle.copy(fontSize = 19.sp, fontWeight = FontWeight.Black),
+                                            color = NeutralAmber
+                                        )
+                                        Text(
+                                            text = "${formatPrice(active.choppyLowPrice, active.decimals)}-${formatPrice(active.choppyHighPrice, active.decimals)}",
+                                            style = NumericTextStyle.copy(fontSize = 10.sp),
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -908,16 +1142,21 @@ fun OracleScreen(
                                     color = BearishContainer,
                                     border = BorderStroke(1.1.dp, BearishRed)
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
                                         Text(
-                                            text = "مسار الهبوط: ${active.downProbabilityPercent}%",
-                                            style = MaterialTheme.typography.titleSmall,
+                                            text = "هبوط قوي DOWN",
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = BearishRed,
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                         Text(
-                                            text = "الهدف: ${formatPrice(active.downTargetPrice, active.decimals)}",
-                                            style = NumericTextStyle.copy(fontSize = 13.sp),
+                                            text = "${active.downProbabilityPercent}%",
+                                            style = NumericTextStyle.copy(fontSize = 19.sp, fontWeight = FontWeight.Black),
+                                            color = BearishRed
+                                        )
+                                        Text(
+                                            text = formatPrice(active.downTargetPrice, active.decimals),
+                                            style = NumericTextStyle.copy(fontSize = 11.5.sp),
                                             color = TextPrimary
                                         )
                                     }

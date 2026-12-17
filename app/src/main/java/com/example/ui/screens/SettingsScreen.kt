@@ -25,7 +25,9 @@ import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
@@ -65,6 +67,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.audio.CommandCenterAudioEngine
+import com.example.data.audio.VoiceEngineStatus
+import com.example.model.ExternalTtsProvider
+import com.example.model.GeminiVoiceCatalog
 import com.example.model.InstrumentCatalog
 import com.example.model.MarketDataProvider
 import com.example.model.Timeframe
@@ -88,15 +94,25 @@ import com.example.ui.viewmodel.KeyValidationState
 import com.example.ui.viewmodel.SettingsViewModel
 import java.util.Locale
 
+import com.example.ui.components.AgentAvatarsSettingsCard
+import com.example.ui.components.BackgroundSentinelSettingsCard
+import com.example.ui.components.FortressSecuritySettingsCard
+import com.example.ui.viewmodel.FortressSecurityViewModel
+
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    audioEngine: CommandCenterAudioEngine? = null,
+    securityViewModel: FortressSecurityViewModel? = null,
     modifier: Modifier = Modifier
 ) {
     val dataProvider by viewModel.dataProvider.collectAsStateWithLifecycle()
     val apiKeyInput by viewModel.apiKeyInput.collectAsStateWithLifecycle()
     val derivTokenInput by viewModel.derivTokenInput.collectAsStateWithLifecycle()
     val derivAppIdInput by viewModel.derivAppIdInput.collectAsStateWithLifecycle()
+    val derivAccountMode by viewModel.derivAccountMode.collectAsStateWithLifecycle()
+    val scalperStakeInput by viewModel.scalperStakeInput.collectAsStateWithLifecycle()
+    val swingStakeInput by viewModel.swingStakeInput.collectAsStateWithLifecycle()
     val preferFreeFeed by viewModel.preferFreeLiveFeed.collectAsStateWithLifecycle()
     val targetRiskReward by viewModel.targetRiskReward.collectAsStateWithLifecycle()
     val atrMultiplier by viewModel.atrStopMultiplier.collectAsStateWithLifecycle()
@@ -107,13 +123,21 @@ fun SettingsScreen(
     val defaultSymbol by viewModel.defaultSymbol.collectAsStateWithLifecycle()
     val defaultTimeframe by viewModel.defaultTimeframe.collectAsStateWithLifecycle()
     val newsShieldEnabled by viewModel.newsShieldEnabled.collectAsStateWithLifecycle()
+    val externalTtsProvider by viewModel.externalTtsProvider.collectAsStateWithLifecycle()
+    val externalTtsApiKey by viewModel.externalTtsApiKey.collectAsStateWithLifecycle()
+    val voiceLocaleTag by viewModel.voiceLocaleTag.collectAsStateWithLifecycle()
+    val geminiVoiceName by viewModel.geminiVoiceName.collectAsStateWithLifecycle()
     val validationState by viewModel.validationState.collectAsStateWithLifecycle()
     val telegramStatus by viewModel.telegramStatus.collectAsStateWithLifecycle()
     val saveFeedback by viewModel.saveFeedback.collectAsStateWithLifecycle()
+    val isFlagSecureEnabled by viewModel.isFlagSecureEnabled.collectAsStateWithLifecycle()
+    val voiceStatus = audioEngine?.voiceStatus?.collectAsStateWithLifecycle()?.value ?: VoiceEngineStatus()
 
     var showKey by remember { mutableStateOf(false) }
     var showDerivToken by remember { mutableStateOf(false) }
     var showBotToken by remember { mutableStateOf(false) }
+    var showExternalTtsKey by remember { mutableStateOf(false) }
+    var geminiVoiceMenuOpen by remember { mutableStateOf(false) }
     var symbolMenuOpen by remember { mutableStateOf(false) }
     var timeframeMenuOpen by remember { mutableStateOf(false) }
 
@@ -128,6 +152,24 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (securityViewModel != null) {
+                item {
+                    FortressSecuritySettingsCard(
+                        securityViewModel = securityViewModel,
+                        isFlagSecureEnabled = isFlagSecureEnabled,
+                        onToggleFlagSecure = viewModel::onFlagSecureChanged
+                    )
+                }
+            }
+
+            item {
+                AgentAvatarsSettingsCard(viewModel = viewModel)
+            }
+
+            item {
+                BackgroundSentinelSettingsCard(viewModel = viewModel)
+            }
+
             // Card 1: API Keys Integration (TwelveData + Deriv WebSocket + Free Live)
             item {
                 Surface(
@@ -289,6 +331,96 @@ fun SettingsScreen(
                                     unfocusedTextColor = TextPrimary
                                 )
                             )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Demo / Live Mode Toggle + Per-Agent Stakes
+                        val isLive = derivAccountMode == "LIVE"
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, if (isLive) BearishRed.copy(alpha = 0.6f) else BorderSubtle)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "وضع التداول التلقائي على Deriv",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (isLive) "LIVE حقيقي — ينفذ على حسابك الفعلي" else "DEMO تجريبي — آمن للاختبار",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isLive) BearishRed else BullishGreen
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isLive,
+                                        onCheckedChange = viewModel::onDerivAccountModeChanged,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = ObsidianBg,
+                                            checkedTrackColor = BearishRed,
+                                            uncheckedThumbColor = ObsidianBg,
+                                            uncheckedTrackColor = BullishGreen
+                                        ),
+                                        modifier = Modifier.testTag("settings_demo_live_switch")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = scalperStakeInput,
+                                        onValueChange = viewModel::onScalperStakeChanged,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("scalper_stake_input"),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        label = { Text("مبلغ السكالبر 5m ($)") },
+                                        textStyle = NumericTextStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = EmeraldTeal,
+                                            unfocusedBorderColor = BorderSubtle,
+                                            focusedContainerColor = CardDark,
+                                            unfocusedContainerColor = CardDark,
+                                            focusedTextColor = EmeraldTeal,
+                                            unfocusedTextColor = EmeraldTeal
+                                        )
+                                    )
+
+                                    OutlinedTextField(
+                                        value = swingStakeInput,
+                                        onValueChange = viewModel::onSwingStakeChanged,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("swing_stake_input"),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        label = { Text("مبلغ السوينغ 15m ($)") },
+                                        textStyle = NumericTextStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = GoldAccent,
+                                            unfocusedBorderColor = BorderSubtle,
+                                            focusedContainerColor = CardDark,
+                                            unfocusedContainerColor = CardDark,
+                                            focusedTextColor = GoldAccent,
+                                            unfocusedTextColor = GoldAccent
+                                        )
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -475,6 +607,354 @@ fun SettingsScreen(
                                 Spacer(modifier = Modifier.height(10.dp))
                                 FeedbackBanner(isSuccess = false, message = tg.message)
                             }
+                        }
+                    }
+                }
+            }
+
+            // Card 2.5: Beast Human Voice Settings (Gemini 3.8 TTS + Voice Library + Fallback)
+            item {
+                val activeGeminiVoice = GeminiVoiceCatalog.findById(geminiVoiceName)
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = CardDark,
+                    border = BorderStroke(1.2.dp, BorderSubtle)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = GoldAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "صوت المساعد البشري (Gemini TTS)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "نطق عربي بشري طبيعي عبر Gemini 3.8 Flash TTS (يعمل تلقائياً بدون مفتاح API مع التحويل التلقائي لصوت الجهاز عند انقطاع الشبكة).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // TTS Provider Pills (2x2 grid for clean readability)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ExternalTtsProvider.entries.chunked(2).forEach { rowProviders ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowProviders.forEach { ttsProv ->
+                                        val selected = externalTtsProvider == ttsProv
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    viewModel.onExternalTtsProviderChanged(ttsProv)
+                                                    audioEngine?.updateVoiceSettings(
+                                                        provider = ttsProv,
+                                                        apiKey = externalTtsApiKey,
+                                                        localeTag = voiceLocaleTag,
+                                                        geminiVoiceName = geminiVoiceName
+                                                    )
+                                                }
+                                                .testTag("tts_provider_chip_${ttsProv.name}"),
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) EmeraldTealSoft else ObsidianBg,
+                                            border = BorderStroke(1.2.dp, if (selected) EmeraldTeal else BorderSubtle)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = ttsProv.arabicLabel,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (selected) EmeraldTeal else TextPrimary,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Google AI Studio Voice Library Dropdown (Kore, Puck, Charon, etc.)
+                        Text(
+                            text = "اختيار الصوت من مكتبة Google AI Studio",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { geminiVoiceMenuOpen = true }
+                                    .testTag("gemini_voice_dropdown_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = ObsidianBg,
+                                border = BorderStroke(1.2.dp, GoldAccent.copy(alpha = 0.65f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${activeGeminiVoice.id} (${activeGeminiVoice.arabicName})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = GoldAccent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${activeGeminiVoice.genderArabic} • ${activeGeminiVoice.styleArabic}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = "فتح قائمة الأصوات العربية",
+                                        tint = GoldAccent
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = geminiVoiceMenuOpen,
+                                onDismissRequest = { geminiVoiceMenuOpen = false }
+                            ) {
+                                GeminiVoiceCatalog.voices.forEach { voice ->
+                                    val isCurrent = voice.id.equals(activeGeminiVoice.id, ignoreCase = true)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = "${voice.id} (${voice.arabicName}) • ${voice.genderArabic}",
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isCurrent) EmeraldTeal else TextPrimary
+                                                )
+                                                Text(
+                                                    text = voice.styleArabic,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextSecondary
+                                                )
+                                            }
+                                        },
+                                        trailingIcon = if (isCurrent) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.CheckCircle,
+                                                    contentDescription = "الصوت المحدد حالياً",
+                                                    tint = EmeraldTeal,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            geminiVoiceMenuOpen = false
+                                            viewModel.onGeminiVoiceNameChanged(voice.id)
+                                            audioEngine?.updateVoiceSettings(
+                                                provider = externalTtsProvider,
+                                                apiKey = externalTtsApiKey,
+                                                localeTag = voiceLocaleTag,
+                                                geminiVoiceName = voice.id
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("gemini_voice_option_${voice.id}")
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Arabic Dialect Selector (ar-SA / ar-EG)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "ar-SA" to "العربية الفصحى/السعودية (ar-XA)",
+                                "ar-EG" to "العربية المصرية (ar-EG)"
+                            ).forEach { (tag, label) ->
+                                val selected = voiceLocaleTag == tag
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            viewModel.onVoiceLocaleTagChanged(tag)
+                                            audioEngine?.updateVoiceSettings(
+                                                provider = externalTtsProvider,
+                                                apiKey = externalTtsApiKey,
+                                                localeTag = tag,
+                                                geminiVoiceName = geminiVoiceName
+                                            )
+                                        }
+                                        .testTag("voice_locale_chip_$tag"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) GoldAccent.copy(alpha = 0.16f) else ObsidianBg,
+                                    border = BorderStroke(1.2.dp, if (selected) GoldAccent else BorderSubtle)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) GoldAccent else TextPrimary,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (externalTtsProvider == ExternalTtsProvider.ELEVENLABS ||
+                            externalTtsProvider == ExternalTtsProvider.GOOGLE_CLOUD ||
+                            externalTtsApiKey.isNotBlank()
+                        ) {
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            OutlinedTextField(
+                                value = externalTtsApiKey,
+                                onValueChange = { key ->
+                                    viewModel.onExternalTtsApiKeyChanged(key)
+                                    audioEngine?.updateVoiceSettings(
+                                        provider = externalTtsProvider,
+                                        apiKey = key,
+                                        localeTag = voiceLocaleTag,
+                                        geminiVoiceName = geminiVoiceName
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("external_tts_api_key_input"),
+                                singleLine = true,
+                                label = { Text("مفتاح ElevenLabs / Google Cloud (اختياري)") },
+                                placeholder = { Text("ألصق مفتاح ElevenLabs أو Google Cloud TTS...") },
+                                visualTransformation = if (showExternalTtsKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showExternalTtsKey = !showExternalTtsKey },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showExternalTtsKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showExternalTtsKey) "إخفاء" else "إظهار",
+                                            tint = TextSecondary
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = GoldAccent,
+                                    unfocusedBorderColor = BorderSubtle,
+                                    focusedContainerColor = ObsidianBg,
+                                    unfocusedContainerColor = ObsidianBg,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary
+                                )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, BorderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = voiceStatus.activeEngineLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (voiceStatus.isNeuralOrNatural) EmeraldTeal else GoldAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "الصوت: ${voiceStatus.selectedVoiceName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                                Text(
+                                    text = "السرعة ${voiceStatus.speechRate} • النبرة ${voiceStatus.speechPitch}",
+                                    style = NumericTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                    color = TextPrimary
+                                )
+                            }
+                        }
+
+                        if (!voiceStatus.lastError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FeedbackBanner(isSuccess = false, message = voiceStatus.lastError)
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.saveAllSettings()
+                                audioEngine?.updateVoiceSettings(
+                                    provider = externalTtsProvider,
+                                    apiKey = externalTtsApiKey,
+                                    localeTag = voiceLocaleTag,
+                                    geminiVoiceName = geminiVoiceName
+                                )
+                                audioEngine?.speakArabic(
+                                    "أهلاً بك يا ملك، بيست يتحدث معك الآن بصوت ${activeGeminiVoice.arabicName} الطبيعي من مكتبة غوغل."
+                                )
+                            },
+                            border = BorderStroke(1.2.dp, GoldAccent),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("test_beast_voice_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = GoldAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "تجربة صوت بيست الآن",
+                                color = GoldAccent,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

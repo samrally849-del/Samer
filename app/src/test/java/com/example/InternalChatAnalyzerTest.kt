@@ -4,6 +4,7 @@ import com.example.domain.InternalChatIntent
 import com.example.domain.appendChatMessageCapped
 import com.example.domain.formatChatSignalReply
 import com.example.domain.parseInternalChatQuery
+import com.example.model.GatekeeperStatus
 import com.example.model.IndicatorSnapshot
 import com.example.model.InstrumentCatalog
 import com.example.model.InternalChatMessage
@@ -14,6 +15,8 @@ import com.example.model.SignalQuality
 import com.example.model.SignalResult
 import com.example.model.Timeframe
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,14 +32,23 @@ class InternalChatAnalyzerTest {
 
         val helpIntent = parseInternalChatQuery("مرحبا مساعدة")
         assertEquals(InternalChatIntent.ShowHelp, helpIntent)
+
+        val whyLevelEn = parseInternalChatQuery("Why 3800?")
+        assertEquals(InternalChatIntent.WhyPriceLevel(3800.0, "Why 3800?"), whyLevelEn)
+
+        val whyLevelAr = parseInternalChatQuery("لماذا 3800؟")
+        assertEquals(InternalChatIntent.WhyPriceLevel(3800.0, "لماذا 3800؟"), whyLevelAr)
+
+        val lessonsIntent = parseInternalChatQuery("دروس الخسائر")
+        assertEquals(InternalChatIntent.ShowLessons, lessonsIntent)
     }
 
     @Test
-    fun formatsStructuredSignalReplyWithEntryStopTargetConfidenceAndReason() {
-        val filters = (1..7).map { id ->
-            SafetyFilterResult(id = id, nameArabic = "فلتر $id", passed = id != 4, detailArabic = "فحص")
+    fun formatsStructuredSignalReplyAndBlocksLevelsWhenGatekeepersFail() {
+        val filters = (1..5).map { id ->
+            SafetyFilterResult(id = id, nameArabic = "فلتر $id", passed = true, detailArabic = "فحص")
         }
-        val signal = SignalResult(
+        val cleanSignal = SignalResult(
             instrument = InstrumentCatalog.findBySymbol("XAU/USD"),
             timeframe = Timeframe.M15,
             sourceBadge = "بيانات مباشرة",
@@ -60,7 +72,9 @@ class InternalChatAnalyzerTest {
             riskRewardRatio = 2.4,
             isMt5Synced = false,
             safetyFilters = filters,
-            safetyPassedCount = 6,
+            safetyPassedCount = 5,
+            gatekeeperStatus = GatekeeperStatus.CLEAN_PASS,
+            isWeekendClosed = false,
             indicators = IndicatorSnapshot(
                 rsi14 = 60.2,
                 ema20 = 3048.0,
@@ -79,21 +93,38 @@ class InternalChatAnalyzerTest {
                 channelPositionPercent = 70.0,
                 pivots = PivotLevels(3049.0, 3063.0, 3035.0, 3078.0, 3020.0),
                 ema20Series = listOf(3045.0, 3048.0),
-                ema50Series = listOf(3035.0, 3038.0)
+                ema50Series = listOf(3035.0, 3038.0),
+                ema50M15 = 3040.0,
+                isM15Ema50Aligned = true
             )
         )
 
-        val reply = formatChatSignalReply(signal, timestampDisplay = "14:30", id = 100L)
+        val reply = formatChatSignalReply(cleanSignal, timestampDisplay = "14:30", id = 100L)
         assertEquals(SignalDirection.BULLISH, reply.signalDirection)
         assertEquals(88, reply.confidencePercent)
-        assertEquals(6, reply.safetyPassedCount)
+        assertEquals(5, reply.safetyPassedCount)
+        assertFalse(reply.isBlocked)
         assertEquals("3052.50", reply.entryPrice)
         assertEquals("3042.00", reply.stopLoss)
         assertEquals("3077.70", reply.takeProfit)
         assertTrue(reply.text.contains("BUY"))
         assertTrue(reply.text.contains("88%"))
-        assertTrue(reply.text.contains("6/7"))
-        assertTrue(reply.text.contains("EMA 200"))
+        assertTrue(reply.text.contains("5/5"))
+        assertTrue(reply.text.contains("EMA 50"))
+
+        val blockedSignal = cleanSignal.copy(
+            safetyPassedCount = 2,
+            gatekeeperStatus = GatekeeperStatus.BLOCKED,
+            isWeekendClosed = false
+        )
+        val blockedReply = formatChatSignalReply(blockedSignal, timestampDisplay = "14:35", id = 101L)
+        assertTrue(blockedReply.isBlocked)
+        assertNull(blockedReply.signalDirection)
+        assertNull(blockedReply.entryPrice)
+        assertNull(blockedReply.stopLoss)
+        assertNull(blockedReply.takeProfit)
+        assertTrue(blockedReply.text.contains("الفلاتر غير مكتملة"))
+        assertFalse(blockedReply.text.contains("BUY"))
     }
 
     @Test
